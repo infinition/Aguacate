@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 APP_NAME="Axolotl"
 BUNDLE_ID="com.infinition.Axolotl"
-VERSION="${VERSION:-1.0.0}"
+VERSION="${VERSION:-1.1.0}"
 DIST_DIR="$ROOT_DIR/dist"
 DIST_APP="$DIST_DIR/${APP_NAME}.app"
 INSTALL_APP="/Applications/${APP_NAME}.app"
@@ -78,6 +78,56 @@ cat > "$DIST_APP/Contents/Info.plist" <<EOF
     <true/>
     <key>NSPrincipalClass</key>
     <string>NSApplication</string>
+    <key>CFBundleURLTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleURLName</key>
+            <string>com.infinition.Axolotl.inbox</string>
+            <key>CFBundleURLSchemes</key>
+            <array>
+                <string>axolotl</string>
+            </array>
+        </dict>
+    </array>
+    <key>CFBundleDocumentTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleTypeName</key>
+            <string>Media Asset</string>
+            <key>CFBundleTypeRole</key>
+            <string>Viewer</string>
+            <key>LSHandlerRank</key>
+            <string>Alternate</string>
+            <key>LSItemContentTypes</key>
+            <array>
+                <string>public.image</string>
+                <string>public.movie</string>
+                <string>com.compuserve.gif</string>
+            </array>
+        </dict>
+    </array>
+    <key>NSServices</key>
+    <array>
+        <dict>
+            <key>NSMenuItem</key>
+            <dict>
+                <key>default</key>
+                <string>Send to Axolotl Backpack</string>
+            </dict>
+            <key>NSMessage</key>
+            <string>sendToAxolotlBackpack</string>
+            <key>NSPortName</key>
+            <string>Axolotl</string>
+            <key>NSSendTypes</key>
+            <array>
+                <string>public.file-url</string>
+                <string>public.url</string>
+                <string>public.tiff</string>
+                <string>public.png</string>
+                <string>public.utf8-plain-text</string>
+            </array>
+        </dict>
+    </array>
 </dict>
 </plist>
 EOF

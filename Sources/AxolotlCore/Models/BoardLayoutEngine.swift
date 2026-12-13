@@ -402,4 +402,128 @@ public enum BoardLayoutEngine {
             height: newHeight
         )
     }
+
+    // MARK: - Smart Multi-Drop Grid Placement & Dynamic Overlap Resolution
+
+    /// Arranges a batch of dropped sizes into a balanced non-overlapping grid centered on `dropCenter`.
+    public static func gridFramesForBatch(
+        sizes: [CGSize],
+        centeredAt dropCenter: CGPoint,
+        spacing: CGFloat = 18
+    ) -> [CGRect] {
+        guard !sizes.isEmpty else { return [] }
+        if sizes.count == 1 {
+            let s = sizes[0]
+            return [CGRect(x: dropCenter.x - s.width / 2.0, y: dropCenter.y - s.height / 2.0, width: s.width, height: s.height)]
+        }
+
+        let cols = max(1, Int(ceil(sqrt(Double(sizes.count)))))
+        let rows = Int(ceil(Double(sizes.count) / Double(cols)))
+        var colWidths = Array(repeating: CGFloat(0), count: cols)
+        var rowHeights = Array(repeating: CGFloat(0), count: rows)
+
+        for (i, s) in sizes.enumerated() {
+            let r = i / cols
+            let c = i % cols
+            colWidths[c] = max(colWidths[c], s.width)
+            rowHeights[r] = max(rowHeights[r], s.height)
+        }
+
+        let totalW = colWidths.reduce(0, +) + spacing * CGFloat(max(0, cols - 1))
+        let totalH = rowHeights.reduce(0, +) + spacing * CGFloat(max(0, rows - 1))
+        let startX = dropCenter.x - totalW / 2.0
+        let startY = dropCenter.y - totalH / 2.0
+
+        var rects: [CGRect] = []
+        rects.reserveCapacity(sizes.count)
+        var y = startY
+        for r in 0..<rows {
+            var x = startX
+            for c in 0..<cols {
+                let idx = r * cols + c
+                guard idx < sizes.count else { break }
+                let s = sizes[idx]
+                let rx = x + (colWidths[c] - s.width) / 2.0
+                let ry = y + (rowHeights[r] - s.height) / 2.0
+                rects.append(CGRect(x: rx, y: ry, width: s.width, height: s.height))
+                x += colWidths[c] + spacing
+            }
+            y += rowHeights[r] + spacing
+        }
+        return rects
+    }
+
+    /// Dynamically pushes unlocked existing items out of the way of newly dropped items (`fixedIDs`)
+    /// so nothing overlaps around the drop zone, while leaving background `.frame` containers intact.
+    public static func resolveOverlaps(
+        fixedIDs: Set<String>,
+        items: [BoardItem],
+        spacing: CGFloat = 18,
+        maxIterations: Int = 24
+    ) -> [String: CGRect] {
+        let active = items.filter { !$0.isHidden && $0.kind != .frame }
+        guard active.count >= 2, !fixedIDs.isEmpty else { return [:] }
+
+        var frames: [String: CGRect] = Dictionary(uniqueKeysWithValues: active.map { ($0.id, $0.frame) })
+        let lockedSet = Set(active.filter { $0.isLocked || fixedIDs.contains($0.id) }.map(\.id))
+        let ids = active.map(\.id)
+        var movedIDs = Set<String>()
+
+        for _ in 0..<maxIterations {
+            var anyOverlap = false
+            for i in 0..<ids.count {
+                let idA = ids[i]
+                guard let rectA = frames[idA] else { continue }
+                let padA = rectA.insetBy(dx: -spacing / 2.0, dy: -spacing / 2.0)
+
+                for j in (i + 1)..<ids.count {
+                    let idB = ids[j]
+                    guard let rectB = frames[idB] else { continue }
+                    let padB = rectB.insetBy(dx: -spacing / 2.0, dy: -spacing / 2.0)
+
+                    guard padA.intersects(padB) else { continue }
+                    let overlapX = min(padA.maxX, padB.maxX) - max(padA.minX, padB.minX)
+                    let overlapY = min(padA.maxY, padB.maxY) - max(padA.minY, padB.minY)
+                    guard overlapX > 0.5 && overlapY > 0.5 else { continue }
+
+                    let aPinned = lockedSet.contains(idA)
+                    let bPinned = lockedSet.contains(idB)
+                    if aPinned && bPinned { continue }
+
+                    anyOverlap = true
+                    var pushX: CGFloat = 0
+                    var pushY: CGFloat = 0
+                    if overlapX <= overlapY {
+                        let dir: CGFloat = (rectB.midX >= rectA.midX) ? 1.0 : -1.0
+                        pushX = dir * (overlapX + 1.0)
+                    } else {
+                        let dir: CGFloat = (rectB.midY >= rectA.midY) ? 1.0 : -1.0
+                        pushY = dir * (overlapY + 1.0)
+                    }
+
+                    if aPinned && !bPinned {
+                        frames[idB] = rectB.offsetBy(dx: pushX, dy: pushY)
+                        movedIDs.insert(idB)
+                    } else if bPinned && !aPinned {
+                        frames[idA] = rectA.offsetBy(dx: -pushX, dy: -pushY)
+                        movedIDs.insert(idA)
+                    } else {
+                        frames[idA] = rectA.offsetBy(dx: -pushX * 0.5, dy: -pushY * 0.5)
+                        frames[idB] = rectB.offsetBy(dx: pushX * 0.5, dy: pushY * 0.5)
+                        movedIDs.insert(idA)
+                        movedIDs.insert(idB)
+                    }
+                }
+            }
+            if !anyOverlap { break }
+        }
+
+        var updates: [String: CGRect] = [:]
+        for id in movedIDs {
+            if let f = frames[id] {
+                updates[id] = f
+            }
+        }
+        return updates
+    }
 }

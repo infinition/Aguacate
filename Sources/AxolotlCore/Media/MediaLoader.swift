@@ -1,6 +1,7 @@
 import AppKit
 import AVFoundation
 import CoreGraphics
+import CoreImage
 import Foundation
 import ImageIO
 
@@ -74,6 +75,7 @@ public final class MediaLoader {
     private let imageCache = NSCache<NSString, NSImage>()
     private let gifCache = NSCache<NSString, AnyObject>()
     private let aspectCache = NSCache<NSString, NSValue>()
+    private let ciContext = CIContext(options: [.useSoftwareRenderer: false])
 
     public init() {
         imageCache.countLimit = 140
@@ -122,20 +124,30 @@ public final class MediaLoader {
     }
 
     /// Loads a downsampled LOD image sized to `maxPixelSize` so zoomed-out boards stay low in RAM.
-    public func loadPreviewImage(url: URL, kind: BoardItemKind, maxPixelSize: Int = 960) -> NSImage? {
+    /// Optionally returns a cached desaturated grayscale copy for PureRef value-checking.
+    public func loadPreviewImage(url: URL, kind: BoardItemKind, maxPixelSize: Int = 960, grayscale: Bool = false) -> NSImage? {
         let bucket = max(256, ((maxPixelSize + 255) / 256) * 256)
-        let cacheKey = "\(url.path)#\(bucket)" as NSString
+        let cacheKey = "\(url.path)#\(bucket)#\(grayscale ? "g" : "c")" as NSString
         if let cached = imageCache.object(forKey: cacheKey) {
             return cached
         }
 
-        let loaded: NSImage?
-        if kind == .video {
-            loaded = generateVideoPoster(url: url, maxPixelSize: bucket)
+        let base: NSImage?
+        if grayscale {
+            base = loadPreviewImage(url: url, kind: kind, maxPixelSize: bucket, grayscale: false)
+        } else if kind == .video {
+            base = generateVideoPoster(url: url, maxPixelSize: bucket)
         } else if url.pathExtension.lowercased() == "svg" || url.pathExtension.lowercased() == "ico" {
-            loaded = NSImage(contentsOf: url)
+            base = NSImage(contentsOf: url)
         } else {
-            loaded = loadDownsampledImage(url: url, maxPixelSize: bucket) ?? NSImage(contentsOf: url)
+            base = loadDownsampledImage(url: url, maxPixelSize: bucket) ?? NSImage(contentsOf: url)
+        }
+
+        let loaded: NSImage?
+        if grayscale, let base {
+            loaded = convertToGrayscale(base) ?? base
+        } else {
+            loaded = base
         }
 
         if let loaded {
@@ -143,6 +155,19 @@ public final class MediaLoader {
             imageCache.setObject(loaded, forKey: cacheKey, cost: cost)
         }
         return loaded
+    }
+
+    private func convertToGrayscale(_ image: NSImage) -> NSImage? {
+        var rect = CGRect(origin: .zero, size: image.size)
+        guard let cg = image.cgImage(forProposedRect: &rect, context: nil, hints: nil) else { return nil }
+        let ciInput = CIImage(cgImage: cg)
+        guard let filter = CIFilter(name: "CIPhotoEffectMono") else { return nil }
+        filter.setValue(ciInput, forKey: kCIInputImageKey)
+        guard let out = filter.outputImage,
+              let outCG = ciContext.createCGImage(out, from: out.extent) else {
+            return nil
+        }
+        return NSImage(cgImage: outCG, size: image.size)
     }
 
     /// Extracts GIF frames on demand only while the user hovers over a GIF card.

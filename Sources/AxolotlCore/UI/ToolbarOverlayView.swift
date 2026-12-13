@@ -76,6 +76,31 @@ public struct TopLeftProjectHUD: View {
             }
             .buttonStyle(.plain)
             .help(l10n.t("layers.tooltip"))
+
+            Button {
+                controller.reloadBackpack()
+                controller.isBackpackOpen.toggle()
+                controller.onHUDVisibilityChanged?()
+            } label: {
+                HStack(spacing: 3) {
+                    Image(systemName: controller.backpackAssets.isEmpty ? "bag" : "bag.fill")
+                        .font(.system(size: 11.5, weight: .medium))
+                    if !controller.backpackAssets.isEmpty {
+                        Text("\(controller.backpackAssets.count)")
+                            .font(.system(size: 9.5, weight: .bold).monospacedDigit())
+                    }
+                }
+                .foregroundStyle(controller.isBackpackOpen || !controller.backpackAssets.isEmpty ? Color.pink : Color.primary)
+                .padding(.horizontal, controller.backpackAssets.isEmpty ? 6 : 8)
+                .frame(height: 24)
+                .background(
+                    controller.isBackpackOpen ? Color.pink.opacity(0.16) : Color.clear,
+                    in: Capsule()
+                )
+                .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .help(l10n.t("backpack.tooltip"))
         }
         .padding(.horizontal, 4)
         .padding(.vertical, 3)
@@ -345,6 +370,77 @@ public struct TopLeftProjectHUD: View {
 
             Divider().opacity(0.3)
 
+            // PureRef Window & Smart Drop Controls
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text(l10n.t("pureref.window_opacity"))
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Text("\(Int(round(controller.preferences.masterWindowOpacity * 100)))%")
+                        .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                }
+                Slider(
+                    value: Binding(
+                        get: { controller.preferences.masterWindowOpacity },
+                        set: { controller.setMasterWindowOpacity($0) }
+                    ),
+                    in: 0.2...1.0
+                )
+
+                HStack {
+                    Text(l10n.t("pureref.pin_mode"))
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Picker("", selection: Binding(
+                        get: { controller.preferences.windowPinMode },
+                        set: { controller.setWindowPinMode($0) }
+                    )) {
+                        Text(l10n.t("pureref.pin_normal")).tag(WindowPinMode.normal)
+                        Text(l10n.t("pureref.pin_top")).tag(WindowPinMode.alwaysOnTop)
+                        Text(l10n.t("pureref.pin_bottom")).tag(WindowPinMode.alwaysOnBottom)
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(width: 175)
+                }
+
+                Toggle(l10n.t("pureref.dynamic_relayout"), isOn: Binding(
+                    get: { controller.preferences.dynamicRelayoutOnDrop },
+                    set: { _ in controller.toggleDynamicRelayoutOnDrop() }
+                ))
+                .font(.system(size: 11))
+                .toggleStyle(.switch)
+                .controlSize(.mini)
+
+                Toggle(l10n.t("ctx.grayscale_canvas"), isOn: Binding(
+                    get: { controller.project.isGrayscaleCanvas },
+                    set: { _ in controller.toggleCanvasGrayscale() }
+                ))
+                .font(.system(size: 11))
+                .toggleStyle(.switch)
+                .controlSize(.mini)
+
+                Toggle(l10n.t("pureref.lock_window"), isOn: Binding(
+                    get: { controller.preferences.isWindowLocked },
+                    set: { _ in controller.toggleWindowLocked() }
+                ))
+                .font(.system(size: 11))
+                .toggleStyle(.switch)
+                .controlSize(.mini)
+
+                Toggle(l10n.t("pureref.clickthrough"), isOn: Binding(
+                    get: { controller.isClickThrough },
+                    set: { _ in controller.toggleClickThrough() }
+                ))
+                .font(.system(size: 11))
+                .toggleStyle(.switch)
+                .controlSize(.mini)
+            }
+
+            Divider().opacity(0.3)
+
             HStack {
                 Text(l10n.t("settings.language"))
                     .font(.system(size: 11))
@@ -364,7 +460,7 @@ public struct TopLeftProjectHUD: View {
             }
         }
         .padding(12)
-        .frame(width: 280)
+        .frame(width: 296)
     }
 }
 
@@ -776,6 +872,7 @@ public struct LayersPanelHUD: View {
         case .gif: return "sparkles.rectangle.stack"
         case .video: return "film"
         case .livePhoto: return "livephoto"
+        case .plainText: return "textformat"
         case .markdown: return "doc.text"
         case .code: return "chevron.left.forwardslash.chevron.right"
         case .webLink: return "globe"
@@ -783,6 +880,362 @@ public struct LayersPanelHUD: View {
         case .frame: return "rectangle.dashed"
         case .model3D: return "cube"
         }
+    }
+}
+
+// MARK: - Asset Backpack / Shared Media Pool (Safari, Finder, Clipboard, MCP)
+
+public struct BackpackPanelHUD: View {
+    @ObservedObject var controller: BoardController
+    @ObservedObject var l10n: L10n = .shared
+
+    public init(controller: BoardController) {
+        self.controller = controller
+    }
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: "bag.fill")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(Color.pink)
+                Text(l10n.t("backpack.title"))
+                    .font(.system(size: 12, weight: .semibold))
+                Text("\(controller.backpackAssets.count)")
+                    .font(.system(size: 10, weight: .medium).monospacedDigit())
+                    .foregroundStyle(.secondary)
+                Spacer()
+
+                Button {
+                    controller.addFromClipboardToBackpack()
+                } label: {
+                    Image(systemName: "doc.on.clipboard")
+                        .font(.system(size: 11))
+                        .frame(width: 22, height: 20)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(l10n.t("backpack.paste_in"))
+
+                Button {
+                    let panel = NSOpenPanel()
+                    panel.allowsMultipleSelection = true
+                    panel.canChooseFiles = true
+                    if panel.runModal() == .OK, !panel.urls.isEmpty {
+                        controller.addFilesToBackpack(panel.urls)
+                    }
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: 11, weight: .semibold))
+                        .frame(width: 22, height: 20)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(l10n.t("backpack.import_files"))
+
+                Button {
+                    controller.isBackpackOpen = false
+                    controller.onHUDVisibilityChanged?()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 20, height: 20)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+
+            Text(l10n.t("backpack.subtitle"))
+                .font(.system(size: 10))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            Divider().opacity(0.25)
+
+            if controller.backpackAssets.isEmpty {
+                Text(l10n.t("backpack.empty"))
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .padding(.vertical, 12)
+                    .frame(maxWidth: .infinity, alignment: .center)
+            } else {
+                ScrollView {
+                    VStack(spacing: 6) {
+                        ForEach(controller.backpackAssets) { asset in
+                            backpackRow(asset)
+                        }
+                    }
+                }
+                .frame(maxHeight: 330)
+
+                Divider().opacity(0.25)
+
+                HStack(spacing: 8) {
+                    Button(l10n.t("backpack.place_all")) {
+                        controller.placeAllBackpackAssets(removeAfterPlace: true)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+
+                    Spacer()
+
+                    Button(l10n.t("backpack.clear")) {
+                        controller.clearBackpack()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+            }
+        }
+        .padding(10)
+        .frame(width: 274)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.white.opacity(0.14), lineWidth: 0.85))
+        .shadow(color: Color.black.opacity(0.28), radius: 12, y: 4)
+    }
+
+    private func backpackRow(_ asset: BackpackAsset) -> some View {
+        HStack(spacing: 8) {
+            thumbnailView(for: asset)
+                .frame(width: 38, height: 38)
+                .clipShape(RoundedRectangle(cornerRadius: 6))
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(asset.title)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .lineLimit(1)
+                Text(asset.mediaFormat ?? asset.kind.rawValue.uppercased())
+                    .font(.system(size: 9.5).monospaced())
+                    .foregroundStyle(.secondary)
+            }
+
+            Spacer()
+
+            Button {
+                controller.placeBackpackAsset(id: asset.id, removeAfterPlace: true)
+            } label: {
+                Image(systemName: "arrow.down.left.circle.fill")
+                    .font(.system(size: 13))
+                    .foregroundStyle(Color.pink)
+                    .frame(width: 22, height: 22)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(l10n.t("backpack.place_one"))
+
+            Button {
+                controller.removeBackpackAsset(id: asset.id)
+            } label: {
+                Image(systemName: "trash")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 20, height: 20)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(6)
+        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
+        .onDrag {
+            let provider = NSItemProvider()
+            provider.registerDataRepresentation(forTypeIdentifier: axolotlBackpackPasteboardType.rawValue, visibility: .ownProcess) { completion in
+                completion(Data(asset.id.utf8), nil)
+                return nil
+            }
+            return provider
+        }
+    }
+
+    @ViewBuilder
+    private func thumbnailView(for asset: BackpackAsset) -> some View {
+        if let filename = asset.filename {
+            let url = controller.backpackStore.fileURL(for: filename)
+            if let img = MediaLoader.shared.loadPreviewImage(url: url, kind: asset.kind, maxPixelSize: 128) {
+                Image(nsImage: img)
+                    .resizable()
+                    .scaledToFill()
+            } else {
+                fallbackThumb(asset.kind)
+            }
+        } else {
+            fallbackThumb(asset.kind)
+        }
+    }
+
+    private func fallbackThumb(_ kind: BoardItemKind) -> some View {
+        ZStack {
+            Color.black.opacity(0.25)
+            Image(systemName: kind == .webLink ? "globe" : (kind == .markdown ? "doc.text" : "photo"))
+                .font(.system(size: 14))
+                .foregroundStyle(.secondary)
+        }
+    }
+}
+
+// MARK: - PureRef-Style Quick Command Palette (Cmd+K / Cmd+Shift+P)
+
+public struct CommandPaletteHUD: View {
+    @ObservedObject var controller: BoardController
+    @ObservedObject var l10n: L10n = .shared
+    @State private var query = ""
+
+    public init(controller: BoardController) {
+        self.controller = controller
+    }
+
+    private struct PaletteAction: Identifiable {
+        let id: String
+        let title: String
+        let shortcut: String
+        let icon: String
+        let run: () -> Void
+    }
+
+    private var allActions: [PaletteAction] {
+        var actions: [PaletteAction] = [
+            PaletteAction(id: "pack", title: l10n.t("ctx.arrange_pack"), shortcut: "Cmd+P", icon: "square.grid.2x2") {
+                controller.arrangeSelection(.packOptimal)
+            },
+            PaletteAction(id: "opt", title: l10n.t("ctx.optimize_pack"), shortcut: "", icon: "sparkles") {
+                controller.optimizeBoardStorageAndPack()
+            },
+            PaletteAction(id: "crop", title: l10n.t("ctx.crop"), shortcut: "K", icon: "crop") {
+                controller.onRequestBeginCrop?()
+            },
+            PaletteAction(id: "reset_crop", title: l10n.t("ctx.reset_crop"), shortcut: "Cmd+Shift+C", icon: "crop.rotate") {
+                controller.resetSelectionCrop()
+            },
+            PaletteAction(id: "flip_h", title: l10n.t("ctx.flip_h"), shortcut: "Shift+H", icon: "arrow.left.and.right.righttriangle.left.righttriangle.right") {
+                controller.flipSelectionHorizontal()
+            },
+            PaletteAction(id: "flip_v", title: l10n.t("ctx.flip_v"), shortcut: "Shift+V", icon: "arrow.up.and.down.righttriangle.up.righttriangle.down") {
+                controller.flipSelectionVertical()
+            },
+            PaletteAction(id: "gray_canvas", title: l10n.t("ctx.grayscale_canvas"), shortcut: "Opt+Cmd+G", icon: "circle.lefthalf.filled") {
+                controller.toggleCanvasGrayscale()
+            },
+            PaletteAction(id: "eyedrop", title: l10n.t("ctx.eyedropper"), shortcut: "I", icon: "eyedropper") {
+                controller.pickColorWithEyedropper()
+            },
+            PaletteAction(id: "clickthrough", title: l10n.t("pureref.clickthrough"), shortcut: "Cmd+T", icon: "cursorarrow.click.badge.clock") {
+                controller.toggleClickThrough()
+            },
+            PaletteAction(id: "dyn_relayout", title: l10n.t("pureref.dynamic_relayout"), shortcut: "", icon: "rectangle.compress.vertical") {
+                controller.toggleDynamicRelayoutOnDrop()
+            },
+            PaletteAction(id: "backpack", title: l10n.t("backpack.title"), shortcut: "Cmd+Shift+B", icon: "bag") {
+                controller.isBackpackOpen.toggle()
+                controller.onHUDVisibilityChanged?()
+            },
+            PaletteAction(id: "layers", title: l10n.t("layers.title"), shortcut: "Cmd+Shift+L", icon: "square.3.layers.3d") {
+                controller.isLayersPanelOpen.toggle()
+                controller.onHUDVisibilityChanged?()
+            },
+            PaletteAction(id: "reading", title: l10n.t("hud.reading_mode"), shortcut: "Tab", icon: "eye.slash") {
+                controller.toggleReadingMode()
+            },
+            PaletteAction(id: "focus", title: l10n.t("ctx.focus_selection"), shortcut: "", icon: "viewfinder") {
+                controller.onRequestFitSelection?()
+            },
+            PaletteAction(id: "fit_all", title: l10n.t("zoom.fit"), shortcut: "Cmd+0", icon: "arrow.up.left.and.arrow.down.right") {
+                controller.onRequestFitAll?()
+            }
+        ]
+        for plugin in controller.plugins {
+            for cmd in plugin.manifest.commands {
+                actions.append(PaletteAction(
+                    id: "plg.\(plugin.id).\(cmd.id)",
+                    title: "\(plugin.manifest.name): \(cmd.title)",
+                    shortcut: "Plugin",
+                    icon: "puzzlepiece.extension",
+                    run: { controller.runPluginCommand(pluginID: plugin.id, commandID: cmd.id) }
+                ))
+            }
+        }
+        return actions
+    }
+
+    private var filtered: [PaletteAction] {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else { return allActions }
+        return allActions.filter { $0.title.lowercased().contains(q) || $0.shortcut.lowercased().contains(q) }
+    }
+
+    public var body: some View {
+        VStack(spacing: 8) {
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                TextField(l10n.t("palette.command_placeholder"), text: $query)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 12.5))
+                    .onSubmit {
+                        if let first = filtered.first {
+                            execute(first)
+                        }
+                    }
+                Button {
+                    close()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
+
+            ScrollView {
+                VStack(spacing: 3) {
+                    ForEach(filtered) { action in
+                        Button {
+                            execute(action)
+                        } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: action.icon)
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(Color.pink)
+                                    .frame(width: 16)
+                                Text(action.title)
+                                    .font(.system(size: 11.5))
+                                Spacer()
+                                if !action.shortcut.isEmpty {
+                                    Text(action.shortcut)
+                                        .font(.system(size: 9.5).monospaced())
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 5)
+                            .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 6))
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+            .frame(maxHeight: 260)
+        }
+        .padding(10)
+        .frame(width: 380)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.white.opacity(0.16), lineWidth: 0.9))
+        .shadow(color: Color.black.opacity(0.35), radius: 18, y: 6)
+    }
+
+    private func execute(_ action: PaletteAction) {
+        close()
+        action.run()
+    }
+
+    private func close() {
+        query = ""
+        controller.isCommandPaletteOpen = false
+        controller.onHUDVisibilityChanged?()
     }
 }
 
@@ -807,6 +1260,7 @@ public struct BottomToolDockHUD: View {
             toolButton(.arrow, icon: "arrow.up.right", tip: l10n.t("tool.arrow"))
             toolButton(.frame, icon: "rectangle.dashed", tip: l10n.t("tool.frame"))
             toolButton(.shape, icon: "square.on.circle", tip: l10n.t("tool.shape"))
+            toolButton(.plainText, icon: "textformat", tip: l10n.t("tool.plaintext"))
             toolButton(.markdown, icon: "doc.text", tip: l10n.t("tool.markdown"))
             toolButton(.code, icon: "chevron.left.forwardslash.chevron.right", tip: l10n.t("tool.code"))
             toolButton(.webLink, icon: "globe", tip: l10n.t("tool.weblink"))
@@ -881,8 +1335,27 @@ public struct BottomToolDockHUD: View {
 
     private var colorPalettePopover: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(l10n.t("palette.title"))
-                .font(.system(size: 11.5, weight: .semibold))
+            HStack {
+                Text(l10n.t("palette.title"))
+                    .font(.system(size: 11.5, weight: .semibold))
+                Spacer()
+                Button {
+                    showPalettePopover = false
+                    controller.pickColorWithEyedropper()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "eyedropper")
+                            .font(.system(size: 10.5))
+                        Text(l10n.t("palette.eyedropper"))
+                            .font(.system(size: 10.5, weight: .medium))
+                    }
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(Color.primary.opacity(0.08), in: Capsule())
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+            }
 
             LazyVGrid(columns: Array(repeating: GridItem(.fixed(24), spacing: 7), count: 6), spacing: 7) {
                 ForEach(AxolotlPalette.swatches, id: \.self) { hex in

@@ -43,7 +43,40 @@ final class AxolotlAppDelegate: NSObject, NSApplicationDelegate {
         mb.install()
         self.menuBarController = mb
 
+        NSApp.servicesProvider = self
+        NSUpdateDynamicServices()
+
         wc.showAndFocus()
+    }
+
+    func application(_ application: NSApplication, open urls: [URL]) {
+        BoardController.shared.disableClickThroughIfNeeded()
+        BoardController.shared.handleIncomingURLs(urls)
+        windowController?.showAndFocus()
+    }
+
+    /// macOS Services receiver (Safari, Finder, Preview, Mail, Notes -> Services -> Send to Axolotl Backpack).
+    @objc func sendToAxolotlBackpack(
+        _ pboard: NSPasteboard,
+        userData: String?,
+        error: AutoreleasingUnsafeMutablePointer<NSString>
+    ) {
+        let controller = BoardController.shared
+        if let urls = pboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], !urls.isEmpty {
+            controller.addFilesToBackpack(urls)
+        } else if let img = NSImage(pasteboard: pboard), img.size.width > 1 {
+            controller.addImageToBackpack(img, title: "Shared Media")
+        } else if let urls = pboard.readObjects(forClasses: [NSURL.self], options: nil) as? [URL], let first = urls.first {
+            controller.addURLToBackpack(first.absoluteString)
+        } else if let str = pboard.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines), !str.isEmpty {
+            if str.lowercased().hasPrefix("http://") || str.lowercased().hasPrefix("https://") {
+                controller.addURLToBackpack(str)
+            } else {
+                controller.addTextToBackpack(str)
+            }
+        }
+        controller.isBackpackOpen = true
+        controller.onHUDVisibilityChanged?()
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -52,6 +85,7 @@ final class AxolotlAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        BoardController.shared.disableClickThroughIfNeeded()
         windowController?.showAndFocus()
         return true
     }

@@ -19,8 +19,12 @@ public final class BoardController: ObservableObject {
     @Published public var isFullScreenSpace: Bool = false
     @Published public var isReadingMode: Bool = false
     @Published public var isLayersPanelOpen: Bool = false
+    @Published public var isBackpackOpen: Bool = false
+    @Published public var isCommandPaletteOpen: Bool = false
+    @Published public var isClickThrough: Bool = false
     @Published public var isNavigatingCanvas: Bool = false
     @Published public private(set) var plugins: [LoadedAxolotlPlugin] = []
+    @Published public private(set) var backpackAssets: [BackpackAsset] = []
     @Published public var statusMessage: String?
 
     public var hasSelection: Bool {
@@ -29,12 +33,16 @@ public final class BoardController: ObservableObject {
 
     public let store: ProjectStore
     public let pluginManager: PluginManager
+    public let backpackStore: BackpackStore
     public var onCanvasNeedsRedraw: (() -> Void)?
     public var onWindowStyleChanged: (() -> Void)?
     public var onHUDVisibilityChanged: (() -> Void)?
     public var onToggleFullScreenRequested: (() -> Void)?
     public var onRequestFitAll: (() -> Void)?
+    public var onRequestFitSelection: (() -> Void)?
+    public var onRequestBeginCrop: (() -> Void)?
     public var onRequestFocusWindow: (() -> Void)?
+    public var onRequestCenterWorldPoint: (() -> CGPoint)?
 
     private let isDemoMode: Bool
     private var undoStack: [BoardProject] = []
@@ -44,9 +52,15 @@ public final class BoardController: ObservableObject {
     private var statusClearWorkItem: DispatchWorkItem?
     private var mcpObserver: NSObjectProtocol?
 
-    public init(store: ProjectStore = ProjectStore(), pluginManager: PluginManager = PluginManager(), isDemoMode: Bool = false) {
+    public init(
+        store: ProjectStore = ProjectStore(),
+        pluginManager: PluginManager = PluginManager(),
+        backpackStore: BackpackStore = BackpackStore(),
+        isDemoMode: Bool = false
+    ) {
         self.store = store
         self.pluginManager = pluginManager
+        self.backpackStore = backpackStore
         self.isDemoMode = isDemoMode
 
         let prefs = isDemoMode ? AxolotlPreferences() : store.loadPreferences()
@@ -76,6 +90,7 @@ public final class BoardController: ObservableObject {
             installMCPSyncObserver()
             syncLaunchAtLoginFromSystem()
             self.plugins = pluginManager.discoverPlugins()
+            self.backpackAssets = backpackStore.loadAssets()
         }
     }
 
@@ -100,6 +115,8 @@ public final class BoardController: ObservableObject {
         isReadingMode = enabled
         if enabled {
             isLayersPanelOpen = false
+            isBackpackOpen = false
+            isCommandPaletteOpen = false
         }
         onHUDVisibilityChanged?()
     }
@@ -225,9 +242,178 @@ public final class BoardController: ObservableObject {
     }
 
     public func toggleFloatingPureRefMode() {
-        preferences.isFloatingPureRefMode.toggle()
+        let next = (preferences.windowPinMode == .alwaysOnTop) ? WindowPinMode.normal : WindowPinMode.alwaysOnTop
+        setWindowPinMode(next)
+    }
+
+    public func setWindowPinMode(_ mode: WindowPinMode) {
+        preferences.windowPinMode = mode
+        preferences.isFloatingPureRefMode = (mode == .alwaysOnTop)
         if !isDemoMode { store.savePreferences(preferences) }
         onWindowStyleChanged?()
+    }
+
+    public func toggleClickThrough() {
+        isClickThrough.toggle()
+        onWindowStyleChanged?()
+        showTemporaryStatus(isClickThrough ? L10n.shared.t("pureref.clickthrough_on") : L10n.shared.t("pureref.clickthrough_off"))
+    }
+
+    public func disableClickThroughIfNeeded() {
+        if isClickThrough {
+            isClickThrough = false
+            onWindowStyleChanged?()
+            showTemporaryStatus(L10n.shared.t("pureref.clickthrough_off"))
+        }
+    }
+
+    public func setMasterWindowOpacity(_ opacity: Double) {
+        preferences.masterWindowOpacity = min(max(opacity, 0.2), 1.0)
+        if !isDemoMode { store.savePreferences(preferences) }
+        onWindowStyleChanged?()
+    }
+
+    public func adjustMasterWindowOpacity(delta: Double) {
+        setMasterWindowOpacity(preferences.masterWindowOpacity + delta)
+        showTemporaryStatus("\(L10n.shared.t("pureref.window_opacity")): \(Int(round(preferences.masterWindowOpacity * 100)))%")
+    }
+
+    public func toggleWindowLocked() {
+        preferences.isWindowLocked.toggle()
+        if !isDemoMode { store.savePreferences(preferences) }
+        onWindowStyleChanged?()
+    }
+
+    public func toggleDynamicRelayoutOnDrop() {
+        preferences.dynamicRelayoutOnDrop.toggle()
+        if !isDemoMode { store.savePreferences(preferences) }
+        showTemporaryStatus(
+            preferences.dynamicRelayoutOnDrop
+                ? L10n.shared.t("pureref.dynamic_relayout_on")
+                : L10n.shared.t("pureref.dynamic_relayout_off")
+        )
+    }
+
+    // MARK: - PureRef Image Editing (Flip, Grayscale, Opacity, Crop Reset, Eyedropper, Optimize)
+
+    public func flipSelectionHorizontal() {
+        let items = unlockedSelectedItems()
+        guard !items.isEmpty else { return }
+        pushUndoSnapshot()
+        for idx in project.items.indices where selectedItemIDs.contains(project.items[idx].id) && !project.items[idx].isLocked {
+            project.items[idx].flipHorizontal.toggle()
+        }
+        scheduleSave()
+        onCanvasNeedsRedraw?()
+    }
+
+    public func flipSelectionVertical() {
+        let items = unlockedSelectedItems()
+        guard !items.isEmpty else { return }
+        pushUndoSnapshot()
+        for idx in project.items.indices where selectedItemIDs.contains(project.items[idx].id) && !project.items[idx].isLocked {
+            project.items[idx].flipVertical.toggle()
+        }
+        scheduleSave()
+        onCanvasNeedsRedraw?()
+    }
+
+    public func toggleSelectionGrayscale() {
+        let items = unlockedSelectedItems()
+        guard !items.isEmpty else { return }
+        pushUndoSnapshot()
+        let enable = items.contains { !$0.isGrayscale }
+        for idx in project.items.indices where selectedItemIDs.contains(project.items[idx].id) && !project.items[idx].isLocked {
+            project.items[idx].isGrayscale = enable
+        }
+        scheduleSave()
+        onCanvasNeedsRedraw?()
+    }
+
+    public func toggleCanvasGrayscale() {
+        project.isGrayscaleCanvas.toggle()
+        scheduleSave()
+        onCanvasNeedsRedraw?()
+        showTemporaryStatus(
+            project.isGrayscaleCanvas
+                ? L10n.shared.t("pureref.grayscale_on")
+                : L10n.shared.t("pureref.grayscale_off")
+        )
+    }
+
+    public func setSelectionOpacity(_ opacity: Double) {
+        let clamped = min(max(opacity, 0.1), 1.0)
+        let items = unlockedSelectedItems()
+        guard !items.isEmpty else { return }
+        pushUndoSnapshot()
+        for idx in project.items.indices where selectedItemIDs.contains(project.items[idx].id) && !project.items[idx].isLocked {
+            project.items[idx].opacity = clamped
+        }
+        scheduleSave()
+        onCanvasNeedsRedraw?()
+    }
+
+    public func resetSelectionCrop() {
+        let items = unlockedSelectedItems().filter(\.isCropped)
+        guard !items.isEmpty else { return }
+        pushUndoSnapshot()
+        for idx in project.items.indices where selectedItemIDs.contains(project.items[idx].id) && !project.items[idx].isLocked {
+            let item = project.items[idx]
+            guard item.isCropped else { continue }
+            let origW = item.width / max(item.cropWidth, 0.05)
+            let origH = item.height / max(item.cropHeight, 0.05)
+            let cx = item.x + item.width / 2.0
+            let cy = item.y + item.height / 2.0
+            project.items[idx].cropX = 0
+            project.items[idx].cropY = 0
+            project.items[idx].cropWidth = 1
+            project.items[idx].cropHeight = 1
+            project.items[idx].x = cx - origW / 2.0
+            project.items[idx].y = cy - origH / 2.0
+            project.items[idx].width = origW
+            project.items[idx].height = origH
+        }
+        scheduleSave()
+        onCanvasNeedsRedraw?()
+    }
+
+    public func pickColorWithEyedropper() {
+        let sampler = NSColorSampler()
+        sampler.show { [weak self] picked in
+            guard let self, let picked else { return }
+            let hex = AxolotlPalette.hexString(from: picked)
+            Task { @MainActor in
+                self.activeColorHex = hex
+                let pb = NSPasteboard.general
+                pb.clearContents()
+                pb.setString(hex, forType: .string)
+                self.showTemporaryStatus("\(L10n.shared.t("pureref.eyedropper_copied")): \(hex)")
+            }
+        }
+    }
+
+    public func optimizeBoardStorageAndPack() {
+        // 1. Prune orphaned files in project assets/ directory
+        let assetsDir = store.assetsDirectory(for: project.id)
+        var referenced = Set<String>()
+        if let wp = project.backgroundImageFilename { referenced.insert(wp) }
+        for item in project.items {
+            if let f = item.mediaAssetFilename { referenced.insert(f) }
+            if let p = item.pairedVideoFilename { referenced.insert(p) }
+        }
+        var removedCount = 0
+        if let files = try? FileManager.default.contentsOfDirectory(at: assetsDir, includingPropertiesForKeys: nil) {
+            for file in files where !referenced.contains(file.lastPathComponent) {
+                try? FileManager.default.removeItem(at: file)
+                removedCount += 1
+            }
+        }
+        // 2. Pack all unlocked visible non-frame items optimally
+        let targets = project.items.filter { !$0.isHidden && !$0.isLocked && $0.kind != .frame }
+        if targets.count >= 2 {
+            applyItemFrameMap(BoardLayoutEngine.arrange(targets, mode: .packOptimal))
+        }
+        showTemporaryStatus(L10n.shared.t("pureref.optimized", ["count": "\(removedCount)"]))
     }
 
     public func updateLanguage(_ lang: AppLanguage) {
@@ -456,6 +642,9 @@ public final class BoardController: ObservableObject {
             case .frame, .shape:
                 project.items[idx].strokeColorHex = hex
                 project.items[idx].colorHex = hex
+            case .plainText:
+                project.items[idx].textColorHex = hex
+                project.items[idx].strokeColorHex = hex
             default:
                 project.items[idx].strokeColorHex = hex
             }
@@ -815,12 +1004,30 @@ public final class BoardController: ObservableObject {
         onCanvasNeedsRedraw?()
     }
 
-    // MARK: - Media, File & Clipboard Import
+    // MARK: - Smart Multi-Drop Media Import & Dynamic Overlap Resolution
+
+    private func applyDynamicRelayoutIfEnabled(fixedIDs: Set<String>) {
+        guard preferences.dynamicRelayoutOnDrop, !fixedIDs.isEmpty else { return }
+        let updates = BoardLayoutEngine.resolveOverlaps(fixedIDs: fixedIDs, items: project.items, spacing: 18)
+        for idx in project.items.indices {
+            if let rect = updates[project.items[idx].id] {
+                project.items[idx].frame = rect
+            }
+        }
+    }
 
     public func importFiles(_ urls: [URL], atWorldPoint origin: CGPoint) {
         let paired = MediaClassifier.pairLivePhotos(urls: urls)
-        var offset: CGFloat = 0
+        guard !paired.isEmpty else { return }
 
+        struct StagedMedia {
+            let entry: (primary: URL, pairedVideo: URL?, kind: BoardItemKind)
+            let storedName: String
+            let pairedName: String?
+            let size: CGSize
+        }
+
+        var staged: [StagedMedia] = []
         for entry in paired {
             guard let storedName = try? store.importAsset(from: entry.primary, intoProjectID: project.id) else {
                 continue
@@ -829,30 +1036,51 @@ public final class BoardController: ObservableObject {
             if let mov = entry.pairedVideo {
                 pairedName = try? store.importAsset(from: mov, intoProjectID: project.id)
             }
-
             let storedURL = store.assetURL(projectID: project.id, filename: storedName)
             let natural = MediaLoader.shared.naturalSize(for: storedURL, kind: entry.kind)
             let maxEdge: CGFloat = 360
             let scale = min(1.0, maxEdge / max(natural.width, natural.height, 1))
             let w = max(120, natural.width * scale)
             let h = max(90, natural.height * scale)
+            staged.append(StagedMedia(entry: entry, storedName: storedName, pairedName: pairedName, size: CGSize(width: w, height: h)))
+        }
 
+        guard !staged.isEmpty else { return }
+        pushUndoSnapshot()
+
+        let frames = BoardLayoutEngine.gridFramesForBatch(
+            sizes: staged.map(\.size),
+            centeredAt: origin,
+            spacing: 18
+        )
+
+        var newIDs = Set<String>()
+        for (idx, media) in staged.enumerated() {
+            let f = frames[idx]
             let item = BoardItem(
-                kind: entry.kind,
-                x: Double(origin.x + offset - w / 2.0),
-                y: Double(origin.y + offset - h / 2.0),
-                width: Double(w),
-                height: Double(h),
+                kind: media.entry.kind,
+                x: Double(f.origin.x),
+                y: Double(f.origin.y),
+                width: Double(f.width),
+                height: Double(f.height),
+                zIndex: nextZIndex(for: media.entry.kind),
                 colorHex: "#1B202C",
                 strokeColorHex: activeColorHex,
-                title: entry.primary.deletingPathExtension().lastPathComponent,
-                mediaAssetFilename: storedName,
-                pairedVideoFilename: pairedName,
-                mediaFormat: entry.primary.pathExtension.uppercased()
+                title: media.entry.primary.deletingPathExtension().lastPathComponent,
+                mediaAssetFilename: media.storedName,
+                pairedVideoFilename: media.pairedName,
+                mediaFormat: media.entry.primary.pathExtension.uppercased()
             )
-            _ = addItem(item)
-            offset += 26
+            project.items.append(item)
+            newIDs.insert(item.id)
         }
+
+        applyDynamicRelayoutIfEnabled(fixedIDs: newIDs)
+        selectedItemIDs = newIDs
+        selectedConnectionIDs.removeAll()
+        selectedStrokeIDs.removeAll()
+        scheduleSave()
+        onCanvasNeedsRedraw?()
     }
 
     public func importClipboardImage(_ image: NSImage, atWorldPoint origin: CGPoint) {
@@ -867,19 +1095,27 @@ public final class BoardController: ObservableObject {
         let w = max(120, image.size.width * scale)
         let h = max(90, image.size.height * scale)
 
+        pushUndoSnapshot()
         let item = BoardItem(
             kind: .image,
             x: Double(origin.x - w / 2.0),
             y: Double(origin.y - h / 2.0),
             width: Double(w),
             height: Double(h),
+            zIndex: nextZIndex(for: .image),
             colorHex: "#1B202C",
             strokeColorHex: activeColorHex,
             title: "Clipboard Image",
             mediaAssetFilename: filename,
             mediaFormat: "PNG"
         )
-        _ = addItem(item)
+        project.items.append(item)
+        applyDynamicRelayoutIfEnabled(fixedIDs: [item.id])
+        selectedItemIDs = [item.id]
+        selectedConnectionIDs.removeAll()
+        selectedStrokeIDs.removeAll()
+        scheduleSave()
+        onCanvasNeedsRedraw?()
     }
 
     public func addWebLink(urlString: String, atWorldPoint origin: CGPoint, embedImmediately: Bool = false) {
@@ -888,12 +1124,16 @@ public final class BoardController: ObservableObject {
             cleaned = "https://\(cleaned)"
         }
         let host = URL(string: cleaned)?.host ?? cleaned
+        pushUndoSnapshot()
+        let w = embedImmediately ? 480.0 : 310.0
+        let h = embedImmediately ? 340.0 : 108.0
         let item = BoardItem(
             kind: .webLink,
-            x: Double(origin.x - 160),
-            y: Double(origin.y - 60),
-            width: embedImmediately ? 480 : 310,
-            height: embedImmediately ? 340 : 108,
+            x: Double(origin.x) - w / 2.0,
+            y: Double(origin.y) - h / 2.0,
+            width: w,
+            height: h,
+            zIndex: nextZIndex(for: .webLink),
             colorHex: "#1C212D",
             strokeColorHex: activeColorHex,
             title: host,
@@ -901,7 +1141,214 @@ public final class BoardController: ObservableObject {
             urlString: cleaned,
             isWebEmbedActive: embedImmediately
         )
-        _ = addItem(item)
+        project.items.append(item)
+        applyDynamicRelayoutIfEnabled(fixedIDs: [item.id])
+        selectedItemIDs = [item.id]
+        selectedConnectionIDs.removeAll()
+        selectedStrokeIDs.removeAll()
+        scheduleSave()
+        onCanvasNeedsRedraw?()
+    }
+
+    // MARK: - Asset Backpack (Staging Pool for Shared Media from Safari / macOS / Finder)
+
+    public func reloadBackpack() {
+        backpackAssets = backpackStore.loadAssets()
+    }
+
+    public func addFilesToBackpack(_ urls: [URL]) {
+        let paired = MediaClassifier.pairLivePhotos(urls: urls)
+        var added = 0
+        for entry in paired {
+            if (try? backpackStore.addFile(entry.primary, pairedVideo: entry.pairedVideo, kind: entry.kind)) != nil {
+                added += 1
+            }
+        }
+        if added > 0 {
+            reloadBackpack()
+            showTemporaryStatus(L10n.shared.t("backpack.added_count", ["count": "\(added)"]))
+        }
+    }
+
+    public func addImageToBackpack(_ image: NSImage, title: String = "Shared Image") {
+        guard let tiff = image.tiffRepresentation,
+              let rep = NSBitmapImageRep(data: tiff),
+              let png = rep.representation(using: .png, properties: [:]) else {
+            return
+        }
+        if (try? backpackStore.addImageData(png, fileExtension: "png", title: title)) != nil {
+            reloadBackpack()
+            showTemporaryStatus(L10n.shared.t("backpack.added_one"))
+        }
+    }
+
+    public func addURLToBackpack(_ urlString: String, title: String? = nil) {
+        let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+
+        // If the shared URL points directly to an image (e.g. from Safari "Share Image URL"), download it into the backpack
+        if let url = URL(string: trimmed),
+           let scheme = url.scheme?.lowercased(), (scheme == "http" || scheme == "https"),
+           MediaClassifier.staticImageExtensions.contains(url.pathExtension.lowercased()) || url.pathExtension.lowercased() == "gif" {
+            let ext = url.pathExtension.lowercased()
+            let fallbackTitle = title ?? url.deletingPathExtension().lastPathComponent
+            let storeRef = backpackStore
+            URLSession.shared.dataTask(with: url) { [weak self] data, _, _ in
+                Task { @MainActor in
+                    guard let self else { return }
+                    if let data, data.count > 64,
+                       (try? storeRef.addImageData(data, fileExtension: ext.isEmpty ? "png" : ext, title: fallbackTitle)) != nil {
+                        self.reloadBackpack()
+                        self.showTemporaryStatus(L10n.shared.t("backpack.added_one"))
+                    } else {
+                        _ = storeRef.addURL(trimmed, title: title)
+                        self.reloadBackpack()
+                        self.showTemporaryStatus(L10n.shared.t("backpack.added_one"))
+                    }
+                }
+            }.resume()
+            return
+        }
+
+        _ = backpackStore.addURL(trimmed, title: title)
+        reloadBackpack()
+        showTemporaryStatus(L10n.shared.t("backpack.added_one"))
+    }
+
+    public func addTextToBackpack(_ text: String, title: String = "Shared Note") {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        _ = backpackStore.addTextNote(trimmed, title: title)
+        reloadBackpack()
+        showTemporaryStatus(L10n.shared.t("backpack.added_one"))
+    }
+
+    public func addFromClipboardToBackpack() {
+        let pb = NSPasteboard.general
+        if let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], !urls.isEmpty {
+            addFilesToBackpack(urls)
+            return
+        }
+        if let img = NSImage(pasteboard: pb), img.size.width > 1 {
+            addImageToBackpack(img, title: "Clipboard")
+            return
+        }
+        if let str = pb.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines), !str.isEmpty {
+            if str.lowercased().hasPrefix("http://") || str.lowercased().hasPrefix("https://") {
+                addURLToBackpack(str)
+            } else {
+                addTextToBackpack(str)
+            }
+        }
+    }
+
+    /// Handles incoming macOS `axolotl://inbox?url=...&title=...` deep links or local files shared via "Open With".
+    public func handleIncomingURLs(_ urls: [URL]) {
+        var fileURLs: [URL] = []
+        for url in urls {
+            if url.isFileURL {
+                fileURLs.append(url)
+            } else if url.scheme?.lowercased() == "axolotl" {
+                let comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
+                let title = comps?.queryItems?.first(where: { $0.name == "title" })?.value
+                if let targetURL = comps?.queryItems?.first(where: { $0.name == "url" })?.value {
+                    addURLToBackpack(targetURL, title: title)
+                } else if let text = comps?.queryItems?.first(where: { $0.name == "text" })?.value {
+                    addTextToBackpack(text, title: title ?? "Shared")
+                }
+                isBackpackOpen = true
+                onHUDVisibilityChanged?()
+            } else if url.scheme?.lowercased() == "http" || url.scheme?.lowercased() == "https" {
+                addURLToBackpack(url.absoluteString)
+                isBackpackOpen = true
+                onHUDVisibilityChanged?()
+            }
+        }
+        if !fileURLs.isEmpty {
+            addFilesToBackpack(fileURLs)
+            isBackpackOpen = true
+            onHUDVisibilityChanged?()
+        }
+    }
+
+    public func removeBackpackAsset(id: String) {
+        backpackStore.removeAsset(id: id)
+        reloadBackpack()
+    }
+
+    public func clearBackpack() {
+        backpackStore.clearAll()
+        reloadBackpack()
+    }
+
+    public func placeBackpackAsset(id: String, atWorldPoint worldPoint: CGPoint? = nil, removeAfterPlace: Bool = true) {
+        guard let asset = backpackAssets.first(where: { $0.id == id }) else { return }
+        let target = worldPoint ?? onRequestCenterWorldPoint?() ?? CGPoint(x: 240, y: 200)
+
+        if let filename = asset.filename {
+            let srcURL = backpackStore.fileURL(for: filename)
+            var pairedURL: URL?
+            if let paired = asset.pairedVideoFilename {
+                pairedURL = backpackStore.fileURL(for: paired)
+            }
+            var urls = [srcURL]
+            if let pairedURL { urls.append(pairedURL) }
+            importFiles(urls, atWorldPoint: target)
+        } else if asset.kind == .webLink, let urlStr = asset.urlString {
+            addWebLink(urlString: urlStr, atWorldPoint: target, embedImmediately: false)
+        } else {
+            pushUndoSnapshot()
+            let item = BoardItem(
+                kind: .markdown,
+                x: Double(target.x - 140),
+                y: Double(target.y - 80),
+                width: 280,
+                height: 160,
+                zIndex: nextZIndex(for: .markdown),
+                colorHex: "#1C212E",
+                strokeColorHex: activeColorHex,
+                title: asset.title,
+                textContent: asset.textContent
+            )
+            project.items.append(item)
+            applyDynamicRelayoutIfEnabled(fixedIDs: [item.id])
+            selectedItemIDs = [item.id]
+            scheduleSave()
+            onCanvasNeedsRedraw?()
+        }
+
+        if removeAfterPlace {
+            removeBackpackAsset(id: id)
+        }
+    }
+
+    public func placeAllBackpackAssets(atWorldPoint worldPoint: CGPoint? = nil, removeAfterPlace: Bool = true) {
+        guard !backpackAssets.isEmpty else { return }
+        let target = worldPoint ?? onRequestCenterWorldPoint?() ?? CGPoint(x: 240, y: 200)
+        let current = backpackAssets
+
+        var fileURLs: [URL] = []
+        var nonFileAssets: [BackpackAsset] = []
+        for asset in current {
+            if let filename = asset.filename {
+                fileURLs.append(backpackStore.fileURL(for: filename))
+                if let paired = asset.pairedVideoFilename {
+                    fileURLs.append(backpackStore.fileURL(for: paired))
+                }
+            } else {
+                nonFileAssets.append(asset)
+            }
+        }
+        if !fileURLs.isEmpty {
+            importFiles(fileURLs, atWorldPoint: target)
+        }
+        for (i, asset) in nonFileAssets.enumerated() {
+            let offsetPt = CGPoint(x: target.x + CGFloat(i) * 40, y: target.y + CGFloat(i) * 40)
+            placeBackpackAsset(id: asset.id, atWorldPoint: offsetPt, removeAfterPlace: false)
+        }
+        if removeAfterPlace {
+            clearBackpack()
+        }
     }
 
     public func toggleWebEmbed(itemID: String) {

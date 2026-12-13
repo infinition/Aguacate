@@ -6,6 +6,7 @@ import UniformTypeIdentifiers
 import WebKit
 
 private let axolotlItemsPasteboardType = NSPasteboard.PasteboardType("com.infinition.axolotl.items")
+public let axolotlBackpackPasteboardType = NSPasteboard.PasteboardType("com.infinition.axolotl.backpack")
 
 /// Native 120 Hz AppKit infinite canvas supporting pan/pinch-zoom, LOD images, hover GIF/Video/LivePhoto,
 /// interactive WKWebView embeds with native pageZoom, world-space vector text rendering,
@@ -68,8 +69,18 @@ public final class InfiniteCanvasView: NSView {
         case creatingBox(kind: BoardItemKind, startWorld: CGPoint, currentWorld: CGPoint)
     }
 
+    private struct CropSession {
+        let itemID: String
+        let fullWorldRect: CGRect
+        var cropNorm: CGRect // normalized 0..1 inside fullWorldRect
+        var activeHandle: HandleKind?
+        var dragStartWorld: CGPoint
+        var initialCropNorm: CGRect
+    }
+
     private var dragMode: DragMode = .none
     private var modalTransform: ModalTransformState?
+    private var cropSession: CropSession?
     private var liveRotationBadge: (text: String, viewPoint: CGPoint)?
     private var lastMouseViewPoint: CGPoint = .zero
     private var contextMenuWorldPoint: CGPoint = .zero
@@ -127,7 +138,8 @@ public final class InfiniteCanvasView: NSView {
             .png,
             .tiff,
             .string,
-            axolotlItemsPasteboardType
+            axolotlItemsPasteboardType,
+            axolotlBackpackPasteboardType
         ])
 
         controller.onCanvasNeedsRedraw = { [weak self] in
@@ -137,6 +149,16 @@ public final class InfiniteCanvasView: NSView {
         }
         controller.onRequestFitAll = { [weak self] in
             self?.fitAllContent()
+        }
+        controller.onRequestFitSelection = { [weak self] in
+            self?.fitSelection()
+        }
+        controller.onRequestBeginCrop = { [weak self] in
+            self?.beginCropForSelection()
+        }
+        controller.onRequestCenterWorldPoint = { [weak self] in
+            guard let self else { return CGPoint(x: 240, y: 200) }
+            return CanvasMath.viewToWorld(CGPoint(x: self.bounds.midX, y: self.bounds.midY), viewport: self.controller.project.viewport)
         }
     }
 
@@ -235,6 +257,76 @@ public final class InfiniteCanvasView: NSView {
         needsDisplay = true
     }
 
+    public func fitSelection() {
+        guard let box = selectionWorldBounds() else {
+            fitAllContent()
+            return
+        }
+        controller.project.viewport = CanvasMath.fitViewport(contentBounds: box, viewSize: bounds.size, padding: 64)
+        controller.scheduleSave()
+        syncWebViews()
+        updateHoverPlayerFrame()
+        needsDisplay = true
+    }
+
+    public func focusNextImage(step: Int) {
+        let media = controller.project.items
+            .filter { !$0.isHidden && ($0.kind == .image || $0.kind == .gif || $0.kind == .video || $0.kind == .livePhoto) }
+            .sorted { $0.zIndex < $1.zIndex }
+        guard !media.isEmpty else { return }
+        let currentIdx = controller.selectedItemIDs.first.flatMap { id in media.firstIndex(where: { $0.id == id }) } ?? -1
+        let nextIdx = (currentIdx + step + media.count) % media.count
+        controller.selectedItemIDs = [media[nextIdx].id]
+        controller.selectedConnectionIDs.removeAll()
+        controller.selectedStrokeIDs.removeAll()
+        fitSelection()
+    }
+
+    public func beginCropForSelection() {
+        guard let item = controller.project.items.first(where: {
+            controller.selectedItemIDs.contains($0.id) && !$0.isLocked && !$0.isHidden
+            && ($0.kind == .image || $0.kind == .gif || $0.kind == .video || $0.kind == .livePhoto)
+        }) else { return }
+        stopAllHoverPlayback()
+        let fullW = item.width / max(item.cropWidth, 0.05)
+        let fullH = item.height / max(item.cropHeight, 0.05)
+        let fullX = item.x - item.cropX * fullW
+        let fullY = item.y - item.cropY * fullH
+        cropSession = CropSession(
+            itemID: item.id,
+            fullWorldRect: CGRect(x: fullX, y: fullY, width: fullW, height: fullH),
+            cropNorm: item.normalizedCropRect,
+            activeHandle: nil,
+            dragStartWorld: .zero,
+            initialCropNorm: item.normalizedCropRect
+        )
+        needsDisplay = true
+    }
+
+    private func commitCropSession() {
+        guard let session = cropSession,
+              let idx = controller.project.items.firstIndex(where: { $0.id == session.itemID }) else {
+            cropSession = nil
+            return
+        }
+        controller.pushUndoSnapshot()
+        let norm = session.cropNorm
+        let f = session.fullWorldRect
+        controller.project.items[idx].normalizedCropRect = norm
+        controller.project.items[idx].x = Double(f.minX + norm.minX * f.width)
+        controller.project.items[idx].y = Double(f.minY + norm.minY * f.height)
+        controller.project.items[idx].width = max(40.0, Double(norm.width * f.width))
+        controller.project.items[idx].height = max(32.0, Double(norm.height * f.height))
+        cropSession = nil
+        controller.scheduleSave()
+        needsDisplay = true
+    }
+
+    private func cancelCropSession() {
+        cropSession = nil
+        needsDisplay = true
+    }
+
     // MARK: - Trackpad Pinch & Two-Finger Pan
 
     public override func magnify(with event: NSEvent) {
@@ -280,6 +372,19 @@ public final class InfiniteCanvasView: NSView {
             return
         }
 
+        // Handle active Interactive Crop Session first
+        if cropSession != nil {
+            if event.keyCode == 53 { // Esc cancels crop
+                cancelCropSession()
+                return
+            }
+            if event.keyCode == 36 || event.keyCode == 76 || event.keyCode == 49 { // Enter/Space commits crop
+                commitCropSession()
+                return
+            }
+            return
+        }
+
         // Handle active Blender-style modal transform first
         if modalTransform != nil {
             if handleModalTransformKeyDown(event) {
@@ -319,11 +424,30 @@ public final class InfiniteCanvasView: NSView {
 
         if mods.contains(.command) {
             switch chars {
+            case "k":
+                controller.isCommandPaletteOpen.toggle()
+                controller.onHUDVisibilityChanged?()
+                return
+            case "p":
+                if mods.contains(.shift) {
+                    controller.isCommandPaletteOpen.toggle()
+                    controller.onHUDVisibilityChanged?()
+                } else {
+                    controller.arrangeSelection(.packOptimal)
+                }
+                return
+            case "t":
+                controller.toggleClickThrough()
+                return
             case "z":
                 if mods.contains(.shift) { controller.redo() } else { controller.undo() }
                 return
             case "c":
-                copySelectionToPasteboard()
+                if mods.contains(.shift) {
+                    controller.resetSelectionCrop()
+                } else {
+                    copySelectionToPasteboard()
+                }
                 return
             case "v":
                 pasteFromPasteboard()
@@ -332,7 +456,13 @@ public final class InfiniteCanvasView: NSView {
                 controller.duplicateSelection()
                 return
             case "g":
-                if mods.contains(.shift) { controller.ungroupSelection() } else { controller.groupSelection() }
+                if mods.contains(.option) {
+                    controller.toggleCanvasGrayscale()
+                } else if mods.contains(.shift) {
+                    controller.ungroupSelection()
+                } else {
+                    controller.groupSelection()
+                }
                 return
             case "]":
                 if mods.contains(.shift) { controller.bringSelectionToFront() } else { controller.bringSelectionForward() }
@@ -346,6 +476,12 @@ public final class InfiniteCanvasView: NSView {
                     controller.onHUDVisibilityChanged?()
                     return
                 }
+            case "b":
+                if mods.contains(.shift) {
+                    controller.isBackpackOpen.toggle()
+                    controller.onHUDVisibilityChanged?()
+                    return
+                }
             case "a":
                 controller.selectAll()
                 return
@@ -356,18 +492,43 @@ public final class InfiniteCanvasView: NSView {
                 resetZoomTo100()
                 return
             case "=", "+":
-                zoomBy(factor: 1.2)
+                if mods.contains(.option) {
+                    controller.adjustMasterWindowOpacity(delta: 0.1)
+                } else {
+                    zoomBy(factor: 1.2)
+                }
                 return
             case "-":
-                zoomBy(factor: 1.0 / 1.2)
+                if mods.contains(.option) {
+                    controller.adjustMasterWindowOpacity(delta: -0.1)
+                } else {
+                    zoomBy(factor: 1.0 / 1.2)
+                }
                 return
             default:
                 break
             }
         }
 
+        // Shift+H / Shift+V: PureRef horizontal & vertical flip on selected items
+        if mods == .shift && controller.hasSelection {
+            if chars == "h" { controller.flipSelectionHorizontal(); return }
+            if chars == "v" { controller.flipSelectionVertical(); return }
+        }
+
+        // Left / Right arrow keys: PureRef focus slideshow navigation across images
+        if mods.isEmpty && (event.keyCode == 123 || event.keyCode == 124) && !controller.selectedItemIDs.isEmpty {
+            focusNextImage(step: event.keyCode == 124 ? 1 : -1)
+            return
+        }
+
         if mods.isEmpty {
-            // Blender-style modal transforms when something is selected: R (Rotate), S (Scale), G (Grab/Move)
+            if chars == "i" {
+                controller.pickColorWithEyedropper()
+                return
+            }
+
+            // Blender-style modal transforms & PureRef quick crop/focus when something is selected
             if controller.hasSelection {
                 switch chars {
                 case "r":
@@ -378,6 +539,9 @@ public final class InfiniteCanvasView: NSView {
                     return
                 case "g":
                     beginModalTransform(.grab)
+                    return
+                case "k":
+                    beginCropForSelection()
                     return
                 default:
                     break
@@ -391,6 +555,7 @@ public final class InfiniteCanvasView: NSView {
             case "a": controller.activeTool = .arrow; return
             case "f": controller.activeTool = .frame; return
             case "o": controller.activeTool = .shape; return
+            case "x": controller.activeTool = .plainText; return
             case "t": controller.activeTool = .markdown; return
             case "c": controller.activeTool = .code; return
             case "l": controller.activeTool = .webLink; return
@@ -846,6 +1011,12 @@ public final class InfiniteCanvasView: NSView {
         let worldPt = CanvasMath.viewToWorld(dropView, viewport: controller.project.viewport)
         let pb = sender.draggingPasteboard
 
+        // Dragged straight out of Axolotl's Asset Backpack pool onto exact cursor world point
+        if let assetID = pb.string(forType: axolotlBackpackPasteboardType), !assetID.isEmpty {
+            controller.placeBackpackAsset(id: assetID, atWorldPoint: worldPt, removeAfterPlace: true)
+            return true
+        }
+
         if let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
            !urls.isEmpty {
             controller.importFiles(urls, atWorldPoint: worldPt)
@@ -981,6 +1152,33 @@ public final class InfiniteCanvasView: NSView {
             menu.addItem(tfItem)
 
             if itemCount >= 1 {
+                let hasMediaSelected = controller.project.items.contains {
+                    controller.selectedItemIDs.contains($0.id)
+                    && ($0.kind == .image || $0.kind == .gif || $0.kind == .video || $0.kind == .livePhoto)
+                }
+                if hasMediaSelected {
+                    let imgItem = NSMenuItem(title: l10n.t("ctx.image"), action: nil, keyEquivalent: "")
+                    let imgSub = NSMenu()
+                    imgSub.addItem(makeMenuItem(l10n.t("ctx.crop"), action: #selector(ctxBeginCrop)))
+                    imgSub.addItem(makeMenuItem(l10n.t("ctx.reset_crop"), action: #selector(ctxResetCrop)))
+                    imgSub.addItem(.separator())
+                    imgSub.addItem(makeMenuItem(l10n.t("ctx.flip_h"), action: #selector(ctxFlipH)))
+                    imgSub.addItem(makeMenuItem(l10n.t("ctx.flip_v"), action: #selector(ctxFlipV)))
+                    imgSub.addItem(.separator())
+                    imgSub.addItem(makeMenuItem(l10n.t("ctx.grayscale_item"), action: #selector(ctxGrayscaleItem)))
+                    imgSub.addItem(makeMenuItem(l10n.t("ctx.grayscale_canvas"), action: #selector(ctxGrayscaleCanvas)))
+                    imgSub.addItem(.separator())
+                    imgSub.addItem(makeMenuItem(l10n.t("ctx.focus_selection"), action: #selector(ctxFocusSelection)))
+                    imgSub.addItem(makeMenuItem(l10n.t("ctx.eyedropper"), action: #selector(ctxEyedropper)))
+                    imgSub.addItem(.separator())
+                    imgSub.addItem(makeMenuItem("\(l10n.t("ctx.opacity")) 100%", action: #selector(ctxOpacity100)))
+                    imgSub.addItem(makeMenuItem("\(l10n.t("ctx.opacity")) 75%", action: #selector(ctxOpacity75)))
+                    imgSub.addItem(makeMenuItem("\(l10n.t("ctx.opacity")) 50%", action: #selector(ctxOpacity50)))
+                    imgSub.addItem(makeMenuItem("\(l10n.t("ctx.opacity")) 25%", action: #selector(ctxOpacity25)))
+                    imgItem.submenu = imgSub
+                    menu.addItem(imgItem)
+                }
+
                 let orderItem = NSMenuItem(title: l10n.t("ctx.order"), action: nil, keyEquivalent: "")
                 let orderSub = NSMenu()
                 orderSub.addItem(makeMenuItem(l10n.t("ctx.bring_front"), action: #selector(ctxBringFront)))
@@ -1014,6 +1212,12 @@ public final class InfiniteCanvasView: NSView {
             menu.addItem(.separator())
             menu.addItem(makeMenuItem(l10n.t("ctx.select_all"), action: #selector(selectAll(_:))))
             menu.addItem(makeMenuItem(l10n.t("zoom.fit"), action: #selector(ctxFitAll)))
+            menu.addItem(makeMenuItem(l10n.t("ctx.grayscale_canvas"), action: #selector(ctxGrayscaleCanvas)))
+            menu.addItem(makeMenuItem(l10n.t("ctx.eyedropper"), action: #selector(ctxEyedropper)))
+            let dynItem = makeMenuItem(l10n.t("pureref.dynamic_relayout"), action: #selector(ctxToggleDynamicRelayout))
+            dynItem.state = controller.preferences.dynamicRelayoutOnDrop ? .on : .off
+            menu.addItem(dynItem)
+            menu.addItem(makeMenuItem(l10n.t("ctx.optimize_pack"), action: #selector(ctxOptimizePack)))
             if controller.project.items.contains(where: \.isHidden) {
                 menu.addItem(makeMenuItem(l10n.t("ctx.show_all_hidden"), action: #selector(ctxShowAllHidden)))
             }
@@ -1083,6 +1287,20 @@ public final class InfiniteCanvasView: NSView {
     @objc private func ctxHide() { controller.hideSelection() }
     @objc private func ctxShowAllHidden() { controller.showAllHiddenItems() }
     @objc private func ctxToggleLock() { controller.toggleLockSelection() }
+    @objc private func ctxBeginCrop() { beginCropForSelection() }
+    @objc private func ctxResetCrop() { controller.resetSelectionCrop() }
+    @objc private func ctxFlipH() { controller.flipSelectionHorizontal() }
+    @objc private func ctxFlipV() { controller.flipSelectionVertical() }
+    @objc private func ctxGrayscaleItem() { controller.toggleSelectionGrayscale() }
+    @objc private func ctxGrayscaleCanvas() { controller.toggleCanvasGrayscale() }
+    @objc private func ctxFocusSelection() { fitSelection() }
+    @objc private func ctxEyedropper() { controller.pickColorWithEyedropper() }
+    @objc private func ctxOpacity100() { controller.setSelectionOpacity(1.0) }
+    @objc private func ctxOpacity75() { controller.setSelectionOpacity(0.75) }
+    @objc private func ctxOpacity50() { controller.setSelectionOpacity(0.50) }
+    @objc private func ctxOpacity25() { controller.setSelectionOpacity(0.25) }
+    @objc private func ctxToggleDynamicRelayout() { controller.toggleDynamicRelayoutOnDrop() }
+    @objc private func ctxOptimizePack() { controller.optimizeBoardStorageAndPack() }
     @objc private func ctxOpenPluginsFolder() { controller.openPluginsFolder() }
     @objc private func ctxRunPlugin(_ sender: NSMenuItem) {
         guard let pair = sender.representedObject as? [String], pair.count == 2 else { return }
@@ -1148,6 +1366,38 @@ public final class InfiniteCanvasView: NSView {
     public override func mouseDown(with event: NSEvent) {
         window?.makeFirstResponder(self)
 
+        // Interactive Crop Mode click handling
+        if var session = cropSession {
+            let viewPt = convert(event.locationInWindow, from: nil)
+            let worldPt = CanvasMath.viewToWorld(viewPt, viewport: controller.project.viewport)
+            if event.clickCount == 2 {
+                commitCropSession()
+                return
+            }
+            if let handle = hitTestCropHandle(session: session, atViewPoint: viewPt) {
+                session.activeHandle = handle
+                session.dragStartWorld = worldPt
+                session.initialCropNorm = session.cropNorm
+                cropSession = session
+                return
+            }
+            let cropWorld = cropWorldRect(for: session)
+            if cropWorld.contains(worldPt) {
+                // Dragging inside crop rect moves the crop window
+                session.activeHandle = .rotate // sentinel for moving crop window
+                session.dragStartWorld = worldPt
+                session.initialCropNorm = session.cropNorm
+                cropSession = session
+                return
+            }
+            // Clicking outside full image commits crop cleanly (intuitive Mac + iPad UX)
+            if !session.fullWorldRect.contains(worldPt) {
+                commitCropSession()
+                return
+            }
+            return
+        }
+
         // Left-click confirms active Blender modal transform
         if modalTransform != nil {
             confirmModalTransform()
@@ -1188,6 +1438,23 @@ public final class InfiniteCanvasView: NSView {
             return
         case .shape:
             dragMode = .creatingBox(kind: .shape, startWorld: worldPt, currentWorld: worldPt)
+            return
+        case .plainText:
+            let item = BoardItem(
+                kind: .plainText,
+                x: Double(worldPt.x - 110),
+                y: Double(worldPt.y - 24),
+                width: 240,
+                height: 64,
+                colorHex: "#000000",
+                strokeColorHex: "#F3F5F9",
+                textColorHex: controller.activeColorHex,
+                title: "",
+                textContent: L10n.shared.t("item.plaintext_default_body")
+            )
+            let created = controller.addItem(item)
+            controller.activeTool = .select
+            beginInlineEditing(item: created)
             return
         case .markdown:
             let item = BoardItem(
@@ -1277,7 +1544,7 @@ public final class InfiniteCanvasView: NSView {
             }
 
             if event.clickCount == 2 {
-                if hit.kind == .markdown || hit.kind == .code || hit.kind == .shape || hit.kind == .frame || hit.kind == .webLink {
+                if hit.kind == .plainText || hit.kind == .markdown || hit.kind == .code || hit.kind == .shape || hit.kind == .frame || hit.kind == .webLink {
                     beginInlineEditing(item: hit)
                     return
                 }
@@ -1352,6 +1619,54 @@ public final class InfiniteCanvasView: NSView {
         let viewPt = convert(event.locationInWindow, from: nil)
         lastMouseViewPoint = viewPt
         let worldPt = CanvasMath.viewToWorld(viewPt, viewport: controller.project.viewport)
+
+        if var session = cropSession, let handle = session.activeHandle {
+            let f = session.fullWorldRect
+            let dxNorm = (worldPt.x - session.dragStartWorld.x) / max(f.width, 1)
+            let dyNorm = (worldPt.y - session.dragStartWorld.y) / max(f.height, 1)
+            let initR = session.initialCropNorm
+            var next = initR
+            let minSpan: CGFloat = 0.06
+
+            switch handle {
+            case .rotate: // Move crop box inside [0..1]
+                let nx = min(max(initR.minX + dxNorm, 0), 1.0 - initR.width)
+                let ny = min(max(initR.minY + dyNorm, 0), 1.0 - initR.height)
+                next = CGRect(x: nx, y: ny, width: initR.width, height: initR.height)
+            case .left:
+                let newMinX = min(max(initR.minX + dxNorm, 0), initR.maxX - minSpan)
+                next = CGRect(x: newMinX, y: initR.minY, width: initR.maxX - newMinX, height: initR.height)
+            case .right:
+                let newMaxX = max(min(initR.maxX + dxNorm, 1.0), initR.minX + minSpan)
+                next = CGRect(x: initR.minX, y: initR.minY, width: newMaxX - initR.minX, height: initR.height)
+            case .top:
+                let newMinY = min(max(initR.minY + dyNorm, 0), initR.maxY - minSpan)
+                next = CGRect(x: initR.minX, y: newMinY, width: initR.width, height: initR.maxY - newMinY)
+            case .bottom:
+                let newMaxY = max(min(initR.maxY + dyNorm, 1.0), initR.minY + minSpan)
+                next = CGRect(x: initR.minX, y: initR.minY, width: initR.width, height: newMaxY - initR.minY)
+            case .topLeft:
+                let newMinX = min(max(initR.minX + dxNorm, 0), initR.maxX - minSpan)
+                let newMinY = min(max(initR.minY + dyNorm, 0), initR.maxY - minSpan)
+                next = CGRect(x: newMinX, y: newMinY, width: initR.maxX - newMinX, height: initR.maxY - newMinY)
+            case .topRight:
+                let newMaxX = max(min(initR.maxX + dxNorm, 1.0), initR.minX + minSpan)
+                let newMinY = min(max(initR.minY + dyNorm, 0), initR.maxY - minSpan)
+                next = CGRect(x: initR.minX, y: newMinY, width: newMaxX - initR.minX, height: initR.maxY - newMinY)
+            case .bottomLeft:
+                let newMinX = min(max(initR.minX + dxNorm, 0), initR.maxX - minSpan)
+                let newMaxY = max(min(initR.maxY + dyNorm, 1.0), initR.minY + minSpan)
+                next = CGRect(x: newMinX, y: initR.minY, width: initR.maxX - newMinX, height: newMaxY - initR.minY)
+            case .bottomRight:
+                let newMaxX = max(min(initR.maxX + dxNorm, 1.0), initR.minX + minSpan)
+                let newMaxY = max(min(initR.maxY + dyNorm, 1.0), initR.minY + minSpan)
+                next = CGRect(x: initR.minX, y: initR.minY, width: newMaxX - initR.minX, height: newMaxY - initR.minY)
+            }
+            session.cropNorm = next
+            cropSession = session
+            needsDisplay = true
+            return
+        }
 
         switch dragMode {
         case .none:
@@ -1462,6 +1777,12 @@ public final class InfiniteCanvasView: NSView {
     }
 
     public override func mouseUp(with event: NSEvent) {
+        if var session = cropSession {
+            session.activeHandle = nil
+            cropSession = session
+            needsDisplay = true
+            return
+        }
         let viewPt = convert(event.locationInWindow, from: nil)
         let worldPt = CanvasMath.viewToWorld(viewPt, viewport: controller.project.viewport)
         liveRotationBadge = nil
@@ -1738,7 +2059,7 @@ public final class InfiniteCanvasView: NSView {
         doneBtn.bezelStyle = .rounded
         container.addSubview(doneBtn)
 
-        if item.kind == .markdown || item.kind == .code {
+        if item.kind == .plainText || item.kind == .markdown || item.kind == .code {
             let scroll = NSScrollView(frame: NSRect(x: 10, y: 42, width: editorW - 20, height: editorH - 52))
             scroll.hasVerticalScroller = true
             scroll.drawsBackground = false
@@ -2193,13 +2514,130 @@ public final class InfiniteCanvasView: NSView {
             break
         }
 
-        // 8. Live Rotation Badge or Blender Modal Transform HUD Pill
+        // 8. Interactive Crop Overlay, Live Rotation Badge, or Blender Modal Transform HUD Pill
+        if let session = cropSession {
+            drawCropSessionOverlay(session, viewport: vp, cg: cg)
+        }
         if let badge = liveRotationBadge {
             drawSmallPill(text: badge.text, at: badge.viewPoint, bg: NSColor.black.withAlphaComponent(0.78), fg: .white)
         }
         if let modal = modalTransform {
             drawModalTransformBanner(modal, cg: cg)
         }
+    }
+
+    private func cropWorldRect(for session: CropSession) -> CGRect {
+        let f = session.fullWorldRect
+        let n = session.cropNorm
+        return CGRect(x: f.minX + n.minX * f.width, y: f.minY + n.minY * f.height, width: n.width * f.width, height: n.height * f.height)
+    }
+
+    private func hitTestCropHandle(session: CropSession, atViewPoint viewPt: CGPoint) -> HandleKind? {
+        let cr = CanvasMath.worldRectToView(cropWorldRect(for: session), viewport: controller.project.viewport)
+        let pts: [(HandleKind, CGPoint)] = [
+            (.topLeft, CGPoint(x: cr.minX, y: cr.minY)),
+            (.topRight, CGPoint(x: cr.maxX, y: cr.minY)),
+            (.bottomLeft, CGPoint(x: cr.minX, y: cr.maxY)),
+            (.bottomRight, CGPoint(x: cr.maxX, y: cr.maxY)),
+            (.top, CGPoint(x: cr.midX, y: cr.minY)),
+            (.bottom, CGPoint(x: cr.midX, y: cr.maxY)),
+            (.left, CGPoint(x: cr.minX, y: cr.midY)),
+            (.right, CGPoint(x: cr.maxX, y: cr.midY))
+        ]
+        for (kind, pt) in pts {
+            if hypot(viewPt.x - pt.x, viewPt.y - pt.y) <= 15.0 {
+                return kind
+            }
+        }
+        return nil
+    }
+
+    private func drawCropSessionOverlay(_ session: CropSession, viewport: CanvasViewport, cg: CGContext) {
+        guard let item = controller.project.items.first(where: { $0.id == session.itemID }),
+              let filename = item.mediaAssetFilename else { return }
+        let fullView = CanvasMath.worldRectToView(session.fullWorldRect, viewport: viewport)
+        let cropView = CanvasMath.worldRectToView(cropWorldRect(for: session), viewport: viewport)
+        let url = controller.store.assetURL(projectID: controller.project.id, filename: filename)
+        let maxPx = Int(max(fullView.width, fullView.height) * 2.0)
+
+        // Draw full uncropped image underneath with dimmed outside scrim
+        if let img = MediaLoader.shared.loadPreviewImage(url: url, kind: item.kind, maxPixelSize: maxPx, grayscale: item.isGrayscale || controller.project.isGrayscaleCanvas) {
+            NSGraphicsContext.saveGraphicsState()
+            if item.flipHorizontal || item.flipVertical {
+                cg.translateBy(x: fullView.midX, y: fullView.midY)
+                cg.scaleBy(x: item.flipHorizontal ? -1 : 1, y: item.flipVertical ? -1 : 1)
+                cg.translateBy(x: -fullView.midX, y: -fullView.midY)
+            }
+            img.draw(in: fullView, from: .zero, operation: .sourceOver, fraction: 1.0, respectFlipped: true, hints: nil)
+            NSGraphicsContext.restoreGraphicsState()
+        }
+
+        // Dim area outside crop box using even-odd fill
+        let dimPath = NSBezierPath(rect: fullView)
+        dimPath.appendRect(cropView)
+        dimPath.windingRule = .evenOdd
+        NSColor.black.withAlphaComponent(0.62).setFill()
+        dimPath.fill()
+
+        // Rule of thirds grid inside crop rect
+        cg.saveGState()
+        cg.setStrokeColor(NSColor.white.withAlphaComponent(0.32).cgColor)
+        cg.setLineWidth(0.9)
+        for i in 1...2 {
+            let frac = CGFloat(i) / 3.0
+            let gx = cropView.minX + cropView.width * frac
+            let gy = cropView.minY + cropView.height * frac
+            cg.move(to: CGPoint(x: gx, y: cropView.minY))
+            cg.addLine(to: CGPoint(x: gx, y: cropView.maxY))
+            cg.move(to: CGPoint(x: cropView.minX, y: gy))
+            cg.addLine(to: CGPoint(x: cropView.maxX, y: gy))
+        }
+        cg.strokePath()
+        cg.restoreGState()
+
+        // Crisp crop border + 8 easy-to-grab handles
+        NSColor.white.setStroke()
+        let border = NSBezierPath(rect: cropView)
+        border.lineWidth = 2.0
+        border.stroke()
+
+        let handlePts = [
+            CGPoint(x: cropView.minX, y: cropView.minY),
+            CGPoint(x: cropView.maxX, y: cropView.minY),
+            CGPoint(x: cropView.minX, y: cropView.maxY),
+            CGPoint(x: cropView.maxX, y: cropView.maxY),
+            CGPoint(x: cropView.midX, y: cropView.minY),
+            CGPoint(x: cropView.midX, y: cropView.maxY),
+            CGPoint(x: cropView.minX, y: cropView.midY),
+            CGPoint(x: cropView.maxX, y: cropView.midY)
+        ]
+        for pt in handlePts {
+            let r = CGRect(x: pt.x - 5.5, y: pt.y - 5.5, width: 11, height: 11)
+            NSColor.white.setFill()
+            NSBezierPath(ovalIn: r).fill()
+            AxolotlPalette.nsColor(fromHex: "#F48FB1").setStroke()
+            let p = NSBezierPath(ovalIn: r)
+            p.lineWidth = 1.8
+            p.stroke()
+        }
+
+        // Crop hint pill at top center
+        let pctW = Int(round(session.cropNorm.width * 100))
+        let pctH = Int(round(session.cropNorm.height * 100))
+        let hintText = "\(L10n.shared.t("crop.banner")) (\(pctW)% × \(pctH)%)"
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.monospacedSystemFont(ofSize: 11.5, weight: .semibold),
+            .foregroundColor: NSColor.white
+        ]
+        let sz = (hintText as NSString).size(withAttributes: attrs)
+        let bannerRect = CGRect(x: (bounds.width - sz.width - 28) / 2.0, y: 54, width: sz.width + 28, height: sz.height + 14)
+        NSColor(calibratedRed: 0.10, green: 0.12, blue: 0.18, alpha: 0.92).setFill()
+        NSBezierPath(roundedRect: bannerRect, xRadius: bannerRect.height / 2, yRadius: bannerRect.height / 2).fill()
+        AxolotlPalette.nsColor(fromHex: "#F48FB1", alpha: 0.9).setStroke()
+        let bPath = NSBezierPath(roundedRect: bannerRect, xRadius: bannerRect.height / 2, yRadius: bannerRect.height / 2)
+        bPath.lineWidth = 1.2
+        bPath.stroke()
+        (hintText as NSString).draw(at: NSPoint(x: bannerRect.minX + 14, y: bannerRect.minY + 7), withAttributes: attrs)
     }
 
     private func drawBackdrop(in rect: NSRect, project: BoardProject, cg: CGContext) {
@@ -2280,6 +2718,7 @@ public final class InfiniteCanvasView: NSView {
         let radius: CGFloat = 9.0
 
         NSGraphicsContext.saveGraphicsState()
+        cg.setAlpha(CGFloat(item.opacity))
         cg.translateBy(x: centerView.x, y: centerView.y)
         if abs(item.rotationDegrees) > 0.0001 {
             cg.rotate(by: CGFloat(item.rotationDegrees * .pi / 180.0))
@@ -2329,17 +2768,27 @@ public final class InfiniteCanvasView: NSView {
             NSColor(calibratedRed: 0.09, green: 0.11, blue: 0.15, alpha: 0.95).setFill()
             cardPath.fill()
 
+            let useGrayscale = item.isGrayscale || controller.project.isGrayscaleCanvas
             NSGraphicsContext.saveGraphicsState()
             cardPath.addClip()
+            if item.flipHorizontal || item.flipVertical {
+                cg.scaleBy(x: item.flipHorizontal ? -1 : 1, y: item.flipVertical ? -1 : 1)
+            }
             if item.id == hoveredItemID, item.kind == .gif, let gifFrame = hoverGIFFrame {
-                let nsImg = NSImage(cgImage: gifFrame, size: lr.size)
-                nsImg.draw(in: lr, from: .zero, operation: .sourceOver, fraction: 1.0, respectFlipped: true, hints: nil)
+                let nsImg = NSImage(cgImage: gifFrame, size: NSSize(width: gifFrame.width, height: gifFrame.height))
+                let srcRect = sourceCropRect(for: nsImg.size, normCrop: item.normalizedCropRect)
+                nsImg.draw(in: lr, from: srcRect, operation: .sourceOver, fraction: 1.0, respectFlipped: true, hints: nil)
             } else if let filename = item.mediaAssetFilename {
                 let url = controller.store.assetURL(projectID: controller.project.id, filename: filename)
                 let maxPx = Int(max(lr.width, lr.height) * max(zoom, 0.5) * 2.0)
-                if let img = MediaLoader.shared.loadPreviewImage(url: url, kind: item.kind, maxPixelSize: maxPx) {
-                    let drawRect = aspectFillRect(imageSize: img.size, in: lr)
-                    img.draw(in: drawRect, from: .zero, operation: .sourceOver, fraction: 1.0, respectFlipped: true, hints: nil)
+                if let img = MediaLoader.shared.loadPreviewImage(url: url, kind: item.kind, maxPixelSize: maxPx, grayscale: useGrayscale) {
+                    if item.isCropped {
+                        let srcRect = sourceCropRect(for: img.size, normCrop: item.normalizedCropRect)
+                        img.draw(in: lr, from: srcRect, operation: .sourceOver, fraction: 1.0, respectFlipped: true, hints: nil)
+                    } else {
+                        let drawRect = aspectFillRect(imageSize: img.size, in: lr)
+                        img.draw(in: drawRect, from: .zero, operation: .sourceOver, fraction: 1.0, respectFlipped: true, hints: nil)
+                    }
                 }
             }
             NSGraphicsContext.restoreGraphicsState()
@@ -2353,6 +2802,24 @@ public final class InfiniteCanvasView: NSView {
             borderCol.setStroke()
             cardPath.lineWidth = (isSelected ? 2.2 : 1.0) / max(zoom, 0.35)
             cardPath.stroke()
+
+        case .plainText:
+            if isSelected {
+                let dashed = NSBezierPath(roundedRect: lr, xRadius: 5, yRadius: 5)
+                let pattern: [CGFloat] = [4, 3]
+                dashed.setLineDash(pattern, count: 2, phase: 0)
+                accent.withAlphaComponent(0.75).setStroke()
+                dashed.lineWidth = 1.2 / max(zoom, 0.35)
+                dashed.stroke()
+            }
+            let textCol = AxolotlPalette.nsColor(fromHex: item.textColorHex)
+            let content = item.textContent.isEmpty ? item.title : item.textContent
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: NSFont.systemFont(ofSize: 16.0, weight: .medium),
+                .foregroundColor: textCol
+            ]
+            let textRect = lr.insetBy(dx: 4, dy: 4)
+            (content as NSString).draw(in: textRect, withAttributes: attrs)
 
         case .markdown:
             drawCardChrome(lr: lr, radius: radius, bgHex: item.colorHex, accent: accent, isSelected: isSelected, zoom: zoom)
@@ -2748,6 +3215,15 @@ public final class InfiniteCanvasView: NSView {
             p.close()
             return p
         }
+    }
+
+    private func sourceCropRect(for imageSize: CGSize, normCrop: CGRect) -> CGRect {
+        // NSImage `from:` uses bottom-left origin while our normalized crop uses top-left origin
+        let sx = normCrop.minX * imageSize.width
+        let sw = normCrop.width * imageSize.width
+        let sh = normCrop.height * imageSize.height
+        let sy = (1.0 - normCrop.minY - normCrop.height) * imageSize.height
+        return CGRect(x: sx, y: sy, width: sw, height: sh)
     }
 
     private func aspectFillRect(imageSize: CGSize, in bounds: CGRect) -> CGRect {

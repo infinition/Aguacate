@@ -8,6 +8,7 @@ public enum CanvasTool: String, CaseIterable, Sendable {
     case arrow
     case frame
     case shape
+    case plainText
     case markdown
     case code
     case webLink
@@ -38,6 +39,7 @@ public enum BoardItemKind: String, Codable, CaseIterable, Sendable {
     case gif
     case video
     case livePhoto
+    case plainText
     case markdown
     case code
     case webLink
@@ -76,6 +78,15 @@ public struct BoardItem: Codable, Identifiable, Equatable, Sendable {
     public var textColorHex: String
     public var opacity: Double
 
+    /// Non-destructive normalized crop rectangle in [0...1] image coordinates.
+    public var cropX: Double
+    public var cropY: Double
+    public var cropWidth: Double
+    public var cropHeight: Double
+    public var flipHorizontal: Bool
+    public var flipVertical: Bool
+    public var isGrayscale: Bool
+
     public var title: String
     public var textContent: String
     public var codeLanguage: String
@@ -105,6 +116,24 @@ public struct BoardItem: Codable, Identifiable, Equatable, Sendable {
         }
     }
 
+    public var normalizedCropRect: CGRect {
+        get { CGRect(x: cropX, y: cropY, width: cropWidth, height: cropHeight) }
+        set {
+            let x = min(max(newValue.origin.x, 0.0), 0.95)
+            let y = min(max(newValue.origin.y, 0.0), 0.95)
+            let w = min(max(newValue.size.width, 0.05), 1.0 - x)
+            let h = min(max(newValue.size.height, 0.05), 1.0 - y)
+            cropX = x
+            cropY = y
+            cropWidth = w
+            cropHeight = h
+        }
+    }
+
+    public var isCropped: Bool {
+        cropX > 0.001 || cropY > 0.001 || cropWidth < 0.999 || cropHeight < 0.999
+    }
+
     public func gridMetadata(cellSize: Double = 160.0) -> GridCoordinateMetadata {
         GridCoordinateMetadata.from(rect: frame, cellSize: cellSize)
     }
@@ -122,6 +151,13 @@ public struct BoardItem: Codable, Identifiable, Equatable, Sendable {
         strokeColorHex: String = "#5B8DEF",
         textColorHex: String = "#F3F5F9",
         opacity: Double = 1.0,
+        cropX: Double = 0.0,
+        cropY: Double = 0.0,
+        cropWidth: Double = 1.0,
+        cropHeight: Double = 1.0,
+        flipHorizontal: Bool = false,
+        flipVertical: Bool = false,
+        isGrayscale: Bool = false,
         title: String = "",
         textContent: String = "",
         codeLanguage: String = "swift",
@@ -148,6 +184,13 @@ public struct BoardItem: Codable, Identifiable, Equatable, Sendable {
         self.strokeColorHex = strokeColorHex
         self.textColorHex = textColorHex
         self.opacity = min(max(opacity, 0.05), 1.0)
+        self.cropX = min(max(cropX, 0.0), 0.95)
+        self.cropY = min(max(cropY, 0.0), 0.95)
+        self.cropWidth = min(max(cropWidth, 0.05), 1.0 - self.cropX)
+        self.cropHeight = min(max(cropHeight, 0.05), 1.0 - self.cropY)
+        self.flipHorizontal = flipHorizontal
+        self.flipVertical = flipVertical
+        self.isGrayscale = isGrayscale
         self.title = title
         self.textContent = textContent
         self.codeLanguage = codeLanguage
@@ -166,6 +209,7 @@ public struct BoardItem: Codable, Identifiable, Equatable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case id, kind, x, y, width, height, rotationDegrees, zIndex
         case colorHex, strokeColorHex, textColorHex, opacity
+        case cropX, cropY, cropWidth, cropHeight, flipHorizontal, flipVertical, isGrayscale
         case title, textContent, codeLanguage, shapeKind
         case mediaAssetFilename, pairedVideoFilename, mediaFormat
         case urlString, isWebEmbedActive, isLocked, isHidden, groupID, groupName
@@ -185,6 +229,13 @@ public struct BoardItem: Codable, Identifiable, Equatable, Sendable {
         strokeColorHex = try c.decodeIfPresent(String.self, forKey: .strokeColorHex) ?? "#5B8DEF"
         textColorHex = try c.decodeIfPresent(String.self, forKey: .textColorHex) ?? "#F3F5F9"
         opacity = try c.decodeIfPresent(Double.self, forKey: .opacity) ?? 1.0
+        cropX = try c.decodeIfPresent(Double.self, forKey: .cropX) ?? 0.0
+        cropY = try c.decodeIfPresent(Double.self, forKey: .cropY) ?? 0.0
+        cropWidth = try c.decodeIfPresent(Double.self, forKey: .cropWidth) ?? 1.0
+        cropHeight = try c.decodeIfPresent(Double.self, forKey: .cropHeight) ?? 1.0
+        flipHorizontal = try c.decodeIfPresent(Bool.self, forKey: .flipHorizontal) ?? false
+        flipVertical = try c.decodeIfPresent(Bool.self, forKey: .flipVertical) ?? false
+        isGrayscale = try c.decodeIfPresent(Bool.self, forKey: .isGrayscale) ?? false
         title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
         textContent = try c.decodeIfPresent(String.self, forKey: .textContent) ?? ""
         codeLanguage = try c.decodeIfPresent(String.self, forKey: .codeLanguage) ?? "swift"
@@ -301,6 +352,7 @@ public struct BoardProject: Codable, Identifiable, Equatable, Sendable {
     public var backgroundOpacity: Double
     public var gridStyle: CanvasGridStyle
     public var gridCellSize: Double
+    public var isGrayscaleCanvas: Bool
     public var viewport: CanvasViewport
     public var items: [BoardItem]
     public var connections: [BoardConnection]
@@ -318,6 +370,7 @@ public struct BoardProject: Codable, Identifiable, Equatable, Sendable {
         backgroundOpacity: Double = 0.96,
         gridStyle: CanvasGridStyle = .dots,
         gridCellSize: Double = 160.0,
+        isGrayscaleCanvas: Bool = false,
         viewport: CanvasViewport = .identity,
         items: [BoardItem] = [],
         connections: [BoardConnection] = [],
@@ -334,6 +387,7 @@ public struct BoardProject: Codable, Identifiable, Equatable, Sendable {
         self.backgroundOpacity = min(max(backgroundOpacity, 0.0), 1.0)
         self.gridStyle = gridStyle
         self.gridCellSize = max(32.0, gridCellSize)
+        self.isGrayscaleCanvas = isGrayscaleCanvas
         self.viewport = viewport
         self.items = items
         self.connections = connections
@@ -342,7 +396,7 @@ public struct BoardProject: Codable, Identifiable, Equatable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case id, schemaVersion, name, createdAt, updatedAt, backgroundMode, backgroundColorHex
-        case backgroundImageFilename, backgroundOpacity, gridStyle, gridCellSize
+        case backgroundImageFilename, backgroundOpacity, gridStyle, gridCellSize, isGrayscaleCanvas
         case viewport, items, connections, strokes
     }
 
@@ -359,6 +413,7 @@ public struct BoardProject: Codable, Identifiable, Equatable, Sendable {
         backgroundOpacity = try c.decodeIfPresent(Double.self, forKey: .backgroundOpacity) ?? 0.96
         gridStyle = try c.decodeIfPresent(CanvasGridStyle.self, forKey: .gridStyle) ?? .dots
         gridCellSize = max(32.0, try c.decodeIfPresent(Double.self, forKey: .gridCellSize) ?? 160.0)
+        isGrayscaleCanvas = try c.decodeIfPresent(Bool.self, forKey: .isGrayscaleCanvas) ?? false
         viewport = try c.decodeIfPresent(CanvasViewport.self, forKey: .viewport) ?? .identity
         items = try c.decodeIfPresent([BoardItem].self, forKey: .items) ?? []
         connections = try c.decodeIfPresent([BoardConnection].self, forKey: .connections) ?? []
@@ -452,11 +507,21 @@ public struct ProjectSummary: Codable, Identifiable, Equatable, Sendable {
     }
 }
 
+public enum WindowPinMode: String, Codable, CaseIterable, Sendable {
+    case normal
+    case alwaysOnTop
+    case alwaysOnBottom
+}
+
 public struct AxolotlPreferences: Codable, Equatable, Sendable {
     public var activeProjectID: String?
     public var language: AppLanguage
     public var launchAtLogin: Bool
     public var isFloatingPureRefMode: Bool
+    public var windowPinMode: WindowPinMode
+    public var masterWindowOpacity: Double
+    public var isWindowLocked: Bool
+    public var dynamicRelayoutOnDrop: Bool
     public var activeColorHex: String
     public var activeStrokeWidth: Double
 
@@ -465,6 +530,10 @@ public struct AxolotlPreferences: Codable, Equatable, Sendable {
         language: AppLanguage = .system,
         launchAtLogin: Bool = false,
         isFloatingPureRefMode: Bool = false,
+        windowPinMode: WindowPinMode = .normal,
+        masterWindowOpacity: Double = 1.0,
+        isWindowLocked: Bool = false,
+        dynamicRelayoutOnDrop: Bool = true,
         activeColorHex: String = "#F48FB1",
         activeStrokeWidth: Double = 3.5
     ) {
@@ -472,7 +541,32 @@ public struct AxolotlPreferences: Codable, Equatable, Sendable {
         self.language = language
         self.launchAtLogin = launchAtLogin
         self.isFloatingPureRefMode = isFloatingPureRefMode
+        self.windowPinMode = windowPinMode
+        self.masterWindowOpacity = min(max(masterWindowOpacity, 0.2), 1.0)
+        self.isWindowLocked = isWindowLocked
+        self.dynamicRelayoutOnDrop = dynamicRelayoutOnDrop
         self.activeColorHex = activeColorHex
         self.activeStrokeWidth = activeStrokeWidth
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case activeProjectID, language, launchAtLogin, isFloatingPureRefMode
+        case windowPinMode, masterWindowOpacity, isWindowLocked, dynamicRelayoutOnDrop
+        case activeColorHex, activeStrokeWidth
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        activeProjectID = try c.decodeIfPresent(String.self, forKey: .activeProjectID)
+        language = try c.decodeIfPresent(AppLanguage.self, forKey: .language) ?? .system
+        launchAtLogin = try c.decodeIfPresent(Bool.self, forKey: .launchAtLogin) ?? false
+        let floating = try c.decodeIfPresent(Bool.self, forKey: .isFloatingPureRefMode) ?? false
+        isFloatingPureRefMode = floating
+        windowPinMode = try c.decodeIfPresent(WindowPinMode.self, forKey: .windowPinMode) ?? (floating ? .alwaysOnTop : .normal)
+        masterWindowOpacity = min(max(try c.decodeIfPresent(Double.self, forKey: .masterWindowOpacity) ?? 1.0, 0.2), 1.0)
+        isWindowLocked = try c.decodeIfPresent(Bool.self, forKey: .isWindowLocked) ?? false
+        dynamicRelayoutOnDrop = try c.decodeIfPresent(Bool.self, forKey: .dynamicRelayoutOnDrop) ?? true
+        activeColorHex = try c.decodeIfPresent(String.self, forKey: .activeColorHex) ?? "#F48FB1"
+        activeStrokeWidth = try c.decodeIfPresent(Double.self, forKey: .activeStrokeWidth) ?? 3.5
     }
 }

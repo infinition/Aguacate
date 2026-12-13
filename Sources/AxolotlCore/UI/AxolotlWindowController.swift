@@ -15,6 +15,8 @@ public final class AxolotlWindowController: NSWindowController, NSWindowDelegate
     private let bottomDockHUD: NSHostingView<BottomToolDockHUD>
     private let bottomZoomHUD: NSHostingView<BottomZoomHUD>
     private let layersPanelHUD: NSHostingView<LayersPanelHUD>
+    private let backpackPanelHUD: NSHostingView<BackpackPanelHUD>
+    private let commandPaletteHUD: NSHostingView<CommandPaletteHUD>
 
     public init(boardController: BoardController) {
         self.boardController = boardController
@@ -24,6 +26,8 @@ public final class AxolotlWindowController: NSWindowController, NSWindowDelegate
         self.topRightHUD = NSHostingView(rootView: TopRightModeHUD(controller: boardController))
         self.bottomDockHUD = NSHostingView(rootView: BottomToolDockHUD(controller: boardController))
         self.layersPanelHUD = NSHostingView(rootView: LayersPanelHUD(controller: boardController))
+        self.backpackPanelHUD = NSHostingView(rootView: BackpackPanelHUD(controller: boardController))
+        self.commandPaletteHUD = NSHostingView(rootView: CommandPaletteHUD(controller: boardController))
 
         let canvas = self.canvasView
         self.bottomZoomHUD = NSHostingView(
@@ -70,13 +74,15 @@ public final class AxolotlWindowController: NSWindowController, NSWindowDelegate
         canvasView.autoresizingMask = [.width, .height]
         container.addSubview(canvasView)
 
-        for hudView in [topLeftHUD, topRightHUD, bottomDockHUD, bottomZoomHUD, layersPanelHUD] as [NSView] {
+        for hudView in [topLeftHUD, topRightHUD, bottomDockHUD, bottomZoomHUD, layersPanelHUD, backpackPanelHUD, commandPaletteHUD] as [NSView] {
             hudView.translatesAutoresizingMaskIntoConstraints = false
             hudView.wantsLayer = true
             hudView.layer?.backgroundColor = NSColor.clear.cgColor
             container.addSubview(hudView)
         }
         layersPanelHUD.isHidden = true
+        backpackPanelHUD.isHidden = true
+        commandPaletteHUD.isHidden = true
 
         // Pin top HUD pills below the transparent titlebar (and below the notch in full-screen)
         // so NSTitlebarContainerView never intercepts clicks on top HUD controls.
@@ -89,6 +95,12 @@ public final class AxolotlWindowController: NSWindowController, NSWindowDelegate
 
             topRightHUD.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -14),
             topRightHUD.topAnchor.constraint(equalTo: container.safeAreaLayoutGuide.topAnchor, constant: 8),
+
+            backpackPanelHUD.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -14),
+            backpackPanelHUD.topAnchor.constraint(equalTo: topRightHUD.bottomAnchor, constant: 10),
+
+            commandPaletteHUD.centerXAnchor.constraint(equalTo: container.centerXAnchor),
+            commandPaletteHUD.topAnchor.constraint(equalTo: container.safeAreaLayoutGuide.topAnchor, constant: 60),
 
             bottomDockHUD.centerXAnchor.constraint(equalTo: container.centerXAnchor),
             bottomDockHUD.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -14),
@@ -127,13 +139,25 @@ public final class AxolotlWindowController: NSWindowController, NSWindowDelegate
 
     public func applyWindowAppearance() {
         guard let win = window else { return }
-        let isPureRef = boardController.preferences.isFloatingPureRefMode
+        let pinMode = boardController.preferences.windowPinMode
+        let isPureRef = (pinMode == .alwaysOnTop) || boardController.preferences.isFloatingPureRefMode
         let isTransparent = boardController.project.backgroundOpacity < 0.99 || boardController.project.backgroundMode == .transparent
 
         win.isOpaque = !isTransparent
         win.backgroundColor = .clear
         win.hasShadow = !isTransparent || !isPureRef
-        win.level = isPureRef ? .floating : .normal
+        win.alphaValue = CGFloat(boardController.preferences.masterWindowOpacity)
+        win.isMovable = !boardController.preferences.isWindowLocked
+        win.ignoresMouseEvents = boardController.isClickThrough
+
+        switch pinMode {
+        case .alwaysOnTop:
+            win.level = .floating
+        case .alwaysOnBottom:
+            win.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopIconWindow)) + 1)
+        case .normal:
+            win.level = isPureRef ? .floating : .normal
+        }
     }
 
     public func applyHUDVisibility() {
@@ -145,6 +169,8 @@ public final class AxolotlWindowController: NSWindowController, NSWindowDelegate
         if !reading {
             for v in primaryHUDs { v.isHidden = false }
             layersPanelHUD.isHidden = !boardController.isLayersPanelOpen
+            backpackPanelHUD.isHidden = !boardController.isBackpackOpen
+            commandPaletteHUD.isHidden = !boardController.isCommandPaletteOpen
         }
 
         NSAnimationContext.runAnimationGroup({ ctx in
@@ -153,14 +179,20 @@ public final class AxolotlWindowController: NSWindowController, NSWindowDelegate
                 v.animator().alphaValue = targetAlpha
             }
             layersPanelHUD.animator().alphaValue = (reading || !boardController.isLayersPanelOpen) ? 0.0 : targetAlpha
+            backpackPanelHUD.animator().alphaValue = (reading || !boardController.isBackpackOpen) ? 0.0 : targetAlpha
+            commandPaletteHUD.animator().alphaValue = (reading || !boardController.isCommandPaletteOpen) ? 0.0 : 1.0
         }, completionHandler: { [weak self] in
             Task { @MainActor in
                 guard let self else { return }
                 if self.boardController.isReadingMode {
                     for v in primaryHUDs { v.isHidden = true }
                     self.layersPanelHUD.isHidden = true
+                    self.backpackPanelHUD.isHidden = true
+                    self.commandPaletteHUD.isHidden = true
                 } else {
                     self.layersPanelHUD.isHidden = !self.boardController.isLayersPanelOpen
+                    self.backpackPanelHUD.isHidden = !self.boardController.isBackpackOpen
+                    self.commandPaletteHUD.isHidden = !self.boardController.isCommandPaletteOpen
                 }
             }
         })

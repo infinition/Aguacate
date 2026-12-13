@@ -209,4 +209,60 @@ final class AxolotlCoreTests: XCTestCase {
         XCTAssertEqual(result.patch?.addItems?.count, 1)
         XCTAssertEqual(result.patch?.addItems?.first?.gridCell, "A1")
     }
+
+    func testMultiDropGridAndDynamicOverlapResolution() {
+        let dropCenter = CGPoint(x: 500, y: 400)
+        let sizes = [
+            CGSize(width: 200, height: 140),
+            CGSize(width: 180, height: 160),
+            CGSize(width: 220, height: 120),
+            CGSize(width: 160, height: 160)
+        ]
+        let rects = BoardLayoutEngine.gridFramesForBatch(sizes: sizes, centeredAt: dropCenter, spacing: 18)
+        XCTAssertEqual(rects.count, 4)
+
+        // Zero overlap between dropped items
+        for i in 0..<rects.count {
+            for j in (i + 1)..<rects.count {
+                XCTAssertFalse(rects[i].intersects(rects[j]))
+            }
+        }
+        // Bounding box centered around dropCenter
+        let union = rects.dropFirst().reduce(rects[0]) { $0.union($1) }
+        XCTAssertEqual(union.midX, dropCenter.x, accuracy: 2.0)
+        XCTAssertEqual(union.midY, dropCenter.y, accuracy: 2.0)
+
+        // Existing item sitting right at dropCenter should be pushed clear when resolving overlaps
+        let existing = BoardItem(id: "old", kind: .image, x: 420, y: 340, width: 160, height: 120)
+        let dropped = BoardItem(id: "new", kind: .image, x: 410, y: 330, width: 180, height: 140)
+        let resolved = BoardLayoutEngine.resolveOverlaps(fixedIDs: ["new"], items: [existing, dropped], spacing: 18)
+        let movedOld = resolved["old"]
+        XCTAssertNotNil(movedOld)
+        XCTAssertFalse(movedOld!.intersects(dropped.frame))
+    }
+
+    func testBackpackStoreAndCropResetRoundTrip() throws {
+        let tmpRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("axolotl-backpack-tests-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tmpRoot) }
+
+        let bp = BackpackStore(baseDirectory: tmpRoot)
+        let urlAsset = bp.addURL("https://developer.apple.com", title: "Apple Docs")
+        let noteAsset = bp.addTextNote("Ideas for moodboard", title: "Notes")
+        XCTAssertEqual(bp.loadAssets().count, 2)
+        XCTAssertEqual(urlAsset.kind, .webLink)
+        XCTAssertEqual(noteAsset.kind, .markdown)
+
+        bp.removeAsset(id: urlAsset.id)
+        XCTAssertEqual(bp.loadAssets().count, 1)
+
+        var img = BoardItem(kind: .image, x: 100, y: 100, width: 200, height: 100)
+        XCTAssertFalse(img.isCropped)
+        img.normalizedCropRect = CGRect(x: 0.25, y: 0.25, width: 0.5, height: 0.5)
+        XCTAssertTrue(img.isCropped)
+
+        let plain = BoardItem(kind: .plainText, x: 50, y: 50, width: 200, height: 48, textContent: "Free label")
+        XCTAssertEqual(plain.kind, .plainText)
+        XCTAssertEqual(plain.textContent, "Free label")
+    }
 }

@@ -5,10 +5,16 @@ import Foundation
 public final class AxolotlMCPServer: @unchecked Sendable {
     private let store: ProjectStore
     private let pluginManager: PluginManager
+    private let backpackStore: BackpackStore
 
-    public init(store: ProjectStore = ProjectStore(), pluginManager: PluginManager = PluginManager()) {
+    public init(
+        store: ProjectStore = ProjectStore(),
+        pluginManager: PluginManager = PluginManager(),
+        backpackStore: BackpackStore = BackpackStore()
+    ) {
         self.store = store
         self.pluginManager = pluginManager
+        self.backpackStore = backpackStore
     }
 
     /// Runs the blocking newline-delimited JSON-RPC 2.0 loop on stdin/stdout.
@@ -357,6 +363,37 @@ public final class AxolotlMCPServer: @unchecked Sendable {
             }
             return (encodeJSON(["success": outcome.success, "message": outcome.message]), !outcome.success)
 
+        case "list_backpack":
+            let assets = backpackStore.loadAssets().map { a -> [String: Any] in
+                [
+                    "id": a.id,
+                    "kind": a.kind.rawValue,
+                    "title": a.title,
+                    "urlString": a.urlString ?? "",
+                    "filename": a.filename ?? ""
+                ]
+            }
+            return (encodeJSON(["assets": assets]), false)
+
+        case "add_to_backpack":
+            if let filePath = args["filePath"] as? String, FileManager.default.fileExists(atPath: filePath) {
+                let url = URL(fileURLWithPath: filePath)
+                let kind = MediaClassifier.classify(url: url) ?? .image
+                if let asset = try? backpackStore.addFile(url, kind: kind) {
+                    return (encodeJSON(["assetID": asset.id, "title": asset.title]), false)
+                }
+                return ("Failed to add file to backpack.", true)
+            }
+            if let urlStr = args["urlString"] as? String, !urlStr.isEmpty {
+                let asset = backpackStore.addURL(urlStr, title: args["title"] as? String)
+                return (encodeJSON(["assetID": asset.id, "title": asset.title]), false)
+            }
+            if let text = args["textContent"] as? String, !text.isEmpty {
+                let asset = backpackStore.addTextNote(text, title: (args["title"] as? String) ?? "Note")
+                return (encodeJSON(["assetID": asset.id, "title": asset.title]), false)
+            }
+            return ("Provide filePath, urlString, or textContent.", true)
+
         default:
             return ("Unknown tool: \(name)", true)
         }
@@ -421,7 +458,7 @@ public final class AxolotlMCPServer: @unchecked Sendable {
                     "properties": [
                         "projectID": ["type": "string"],
                         "projectName": ["type": "string"],
-                        "kind": ["type": "string", "enum": ["markdown", "code", "webLink", "shape", "frame", "image", "gif", "video", "model3D"]],
+                        "kind": ["type": "string", "enum": ["plainText", "markdown", "code", "webLink", "shape", "frame", "image", "gif", "video", "model3D"]],
                         "x": ["type": "number"],
                         "y": ["type": "number"],
                         "gridCell": ["type": "string", "description": "Optional spreadsheet-style cell coordinate such as A1, C4, or D2"],
@@ -534,6 +571,24 @@ public final class AxolotlMCPServer: @unchecked Sendable {
                         "selectedItemIDs": ["type": "array", "items": ["type": "string"]]
                     ],
                     "required": ["pluginID", "commandID"]
+                ]
+            ],
+            [
+                "name": "list_backpack",
+                "description": "List staged media, links, and notes currently stored in the Axolotl Asset Backpack.",
+                "inputSchema": ["type": "object", "properties": [:]]
+            ],
+            [
+                "name": "add_to_backpack",
+                "description": "Stage a local image/video file, web URL, or note into the Axolotl Asset Backpack pool for later placement.",
+                "inputSchema": [
+                    "type": "object",
+                    "properties": [
+                        "filePath": ["type": "string"],
+                        "urlString": ["type": "string"],
+                        "textContent": ["type": "string"],
+                        "title": ["type": "string"]
+                    ]
                 ]
             ]
         ]

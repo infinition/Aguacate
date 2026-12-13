@@ -46,6 +46,7 @@ public final class AxolotlMenuBarController: NSObject, NSMenuDelegate {
         if isSecondary {
             showMenu()
         } else {
+            controller.disableClickThroughIfNeeded()
             controller.onRequestFocusWindow?()
         }
     }
@@ -56,9 +57,24 @@ public final class AxolotlMenuBarController: NSObject, NSMenuDelegate {
         let menu = NSMenu()
         menu.delegate = self
 
+        if controller.isClickThrough {
+            let ctDisable = NSMenuItem(title: l10n.t("pureref.disable_clickthrough"), action: #selector(menuDisableClickThrough), keyEquivalent: "")
+            ctDisable.target = self
+            menu.addItem(ctDisable)
+            menu.addItem(.separator())
+        }
+
         let openItem = NSMenuItem(title: l10n.t("menu.open_space"), action: #selector(menuOpen), keyEquivalent: "")
         openItem.target = self
         menu.addItem(openItem)
+
+        let backpackItem = NSMenuItem(
+            title: "\(l10n.t("backpack.title")) (\(controller.backpackAssets.count))",
+            action: #selector(menuOpenBackpack),
+            keyEquivalent: ""
+        )
+        backpackItem.target = self
+        menu.addItem(backpackItem)
 
         let fsItem = NSMenuItem(title: l10n.t("hud.fullscreen_space"), action: #selector(menuFullScreen), keyEquivalent: "")
         fsItem.target = self
@@ -68,6 +84,11 @@ public final class AxolotlMenuBarController: NSObject, NSMenuDelegate {
         pureRefItem.target = self
         pureRefItem.state = controller.preferences.isFloatingPureRefMode ? .on : .off
         menu.addItem(pureRefItem)
+
+        let clickThroughItem = NSMenuItem(title: l10n.t("pureref.clickthrough"), action: #selector(menuToggleClickThrough), keyEquivalent: "")
+        clickThroughItem.target = self
+        clickThroughItem.state = controller.isClickThrough ? .on : .off
+        menu.addItem(clickThroughItem)
 
         menu.addItem(.separator())
 
@@ -102,7 +123,21 @@ public final class AxolotlMenuBarController: NSObject, NSMenuDelegate {
         statusItem?.menu = nil
     }
 
-    @objc private func menuOpen() { controller.onRequestFocusWindow?() }
+    @objc private func menuOpen() {
+        controller.disableClickThroughIfNeeded()
+        controller.onRequestFocusWindow?()
+    }
+    @objc private func menuOpenBackpack() {
+        controller.disableClickThroughIfNeeded()
+        controller.isBackpackOpen = true
+        controller.onHUDVisibilityChanged?()
+        controller.onRequestFocusWindow?()
+    }
+    @objc private func menuDisableClickThrough() {
+        controller.disableClickThroughIfNeeded()
+        controller.onRequestFocusWindow?()
+    }
+    @objc private func menuToggleClickThrough() { controller.toggleClickThrough() }
     @objc private func menuFullScreen() {
         controller.onRequestFocusWindow?()
         controller.onToggleFullScreenRequested?()
