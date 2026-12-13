@@ -1,0 +1,593 @@
+import AppKit
+import SwiftUI
+import UniformTypeIdentifiers
+
+public struct BoardHUDView: View {
+    @ObservedObject var controller: BoardController
+    @ObservedObject var l10n: L10n = .shared
+    let onZoomIn: () -> Void
+    let onZoomOut: () -> Void
+    let onResetZoom: () -> Void
+    let onFitAll: () -> Void
+
+    @State private var showProjectSheet = false
+    @State private var showAppearanceSheet = false
+    @State private var showPalettePopover = false
+    @State private var showMCPPopover = false
+    @State private var newProjectName = ""
+
+    public init(
+        controller: BoardController,
+        onZoomIn: @escaping () -> Void,
+        onZoomOut: @escaping () -> Void,
+        onResetZoom: @escaping () -> Void,
+        onFitAll: @escaping () -> Void
+    ) {
+        self.controller = controller
+        self.onZoomIn = onZoomIn
+        self.onZoomOut = onZoomOut
+        self.onResetZoom = onResetZoom
+        self.onFitAll = onFitAll
+    }
+
+    public var body: some View {
+        ZStack {
+            // Top bar (left: project + appearance + space/PureRef; right: MCP + status)
+            VStack {
+                HStack(spacing: 8) {
+                    projectControlPill
+                    Spacer()
+                    if let msg = controller.statusMessage {
+                        Text(msg)
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(.ultraThinMaterial, in: Capsule())
+                            .overlay(Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.75))
+                    }
+                    modeControlPill
+                }
+                .padding(.horizontal, 14)
+                .padding(.top, 12)
+
+                Spacer()
+
+                // Bottom bar (center: tool dock + color palette; right: zoom)
+                HStack {
+                    Spacer()
+                    toolDockPill
+                    Spacer()
+                }
+                .overlay(alignment: .trailing) {
+                    zoomControlPill
+                        .padding(.trailing, 14)
+                }
+                .padding(.bottom, 14)
+            }
+        }
+        .allowsHitTesting(true)
+    }
+
+    // MARK: - Top Left: Project & Appearance
+
+    private var projectControlPill: some View {
+        HStack(spacing: 6) {
+            Button {
+                showProjectSheet.toggle()
+            } label: {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(Color(nsColor: AxolotlPalette.nsColor(fromHex: "#F48FB1")))
+                        .frame(width: 8, height: 8)
+                    Text(controller.project.name)
+                        .font(.system(size: 12, weight: .semibold))
+                        .lineLimit(1)
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 5)
+            }
+            .buttonStyle(.plain)
+            .popover(isPresented: $showProjectSheet, arrowEdge: .bottom) {
+                projectPickerPopover
+            }
+
+            Divider().frame(height: 16).opacity(0.35)
+
+            Button {
+                showAppearanceSheet.toggle()
+            } label: {
+                Image(systemName: "slider.horizontal.3")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .frame(width: 26, height: 24)
+            }
+            .buttonStyle(.plain)
+            .help(l10n.t("hud.appearance"))
+            .popover(isPresented: $showAppearanceSheet, arrowEdge: .bottom) {
+                appearancePopover
+            }
+        }
+        .padding(.horizontal, 4)
+        .padding(.vertical, 3)
+        .background(.ultraThinMaterial, in: Capsule())
+        .overlay(Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.8))
+    }
+
+    // MARK: - Top Right: Fullscreen Space, PureRef Floating, MCP
+
+    private var modeControlPill: some View {
+        HStack(spacing: 4) {
+            Button {
+                controller.toggleFloatingPureRefMode()
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: controller.preferences.isFloatingPureRefMode ? "pin.fill" : "pin")
+                        .font(.system(size: 10.5, weight: .semibold))
+                    Text(l10n.t("hud.pureref_mode"))
+                        .font(.system(size: 10.5, weight: .medium))
+                }
+                .foregroundStyle(controller.preferences.isFloatingPureRefMode ? Color.pink : Color.primary)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4.5)
+                .background(
+                    controller.preferences.isFloatingPureRefMode ? Color.pink.opacity(0.16) : Color.clear,
+                    in: Capsule()
+                )
+            }
+            .buttonStyle(.plain)
+            .help(l10n.t("hud.pureref_tooltip"))
+
+            Button {
+                controller.onToggleFullScreenRequested?()
+            } label: {
+                Image(systemName: controller.isFullScreenSpace ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                    .font(.system(size: 11, weight: .medium))
+                    .frame(width: 26, height: 24)
+            }
+            .buttonStyle(.plain)
+            .help(l10n.t("hud.fullscreen_space"))
+
+            Divider().frame(height: 16).opacity(0.35)
+
+            Button {
+                showMCPPopover.toggle()
+            } label: {
+                Text("MCP")
+                    .font(.system(size: 10, weight: .bold).monospaced())
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 4)
+                    .background(Color.primary.opacity(0.08), in: Capsule())
+            }
+            .buttonStyle(.plain)
+            .help(l10n.t("hud.mcp_tooltip"))
+            .popover(isPresented: $showMCPPopover, arrowEdge: .bottom) {
+                mcpPopover
+            }
+        }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 3)
+        .background(.ultraThinMaterial, in: Capsule())
+        .overlay(Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.8))
+    }
+
+    // MARK: - Bottom Center: Tool Dock + Discreet Color Palette
+
+    private var toolDockPill: some View {
+        HStack(spacing: 3) {
+            toolButton(.select, icon: "cursorarrow", tip: l10n.t("tool.select"))
+            toolButton(.hand, icon: "hand.raised", tip: l10n.t("tool.hand"))
+            Divider().frame(height: 18).opacity(0.3).padding(.horizontal, 2)
+            toolButton(.pen, icon: "pencil.tip", tip: l10n.t("tool.pen"))
+            toolButton(.arrow, icon: "arrow.up.right", tip: l10n.t("tool.arrow"))
+            toolButton(.frame, icon: "rectangle.dashed", tip: l10n.t("tool.frame"))
+            toolButton(.shape, icon: "square.on.circle", tip: l10n.t("tool.shape"))
+            toolButton(.markdown, icon: "doc.text", tip: l10n.t("tool.markdown"))
+            toolButton(.code, icon: "chevron.left.forwardslash.chevron.right", tip: l10n.t("tool.code"))
+            toolButton(.webLink, icon: "globe", tip: l10n.t("tool.weblink"))
+
+            Divider().frame(height: 18).opacity(0.3).padding(.horizontal, 2)
+
+            // Discreet Color Palette trigger dot
+            Button {
+                showPalettePopover.toggle()
+            } label: {
+                Circle()
+                    .fill(Color(nsColor: AxolotlPalette.nsColor(fromHex: controller.activeColorHex)))
+                    .frame(width: 16, height: 16)
+                    .overlay(Circle().strokeBorder(Color.white.opacity(0.75), lineWidth: 1.5))
+                    .frame(width: 28, height: 26)
+            }
+            .buttonStyle(.plain)
+            .help(l10n.t("palette.tooltip"))
+            .popover(isPresented: $showPalettePopover, arrowEdge: .top) {
+                colorPalettePopover
+            }
+
+            Divider().frame(height: 18).opacity(0.3).padding(.horizontal, 2)
+
+            Button { controller.undo() } label: {
+                Image(systemName: "arrow.uturn.backward")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .frame(width: 26, height: 26)
+            }
+            .buttonStyle(.plain)
+            .disabled(!controller.canUndo)
+            .opacity(controller.canUndo ? 1.0 : 0.4)
+            .help(l10n.t("action.undo"))
+
+            Button { controller.redo() } label: {
+                Image(systemName: "arrow.uturn.forward")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .frame(width: 26, height: 26)
+            }
+            .buttonStyle(.plain)
+            .disabled(!controller.canRedo)
+            .opacity(controller.canRedo ? 1.0 : 0.4)
+            .help(l10n.t("action.redo"))
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .background(.ultraThinMaterial, in: Capsule())
+        .overlay(Capsule().strokeBorder(Color.white.opacity(0.15), lineWidth: 0.85))
+        .shadow(color: Color.black.opacity(0.28), radius: 12, y: 4)
+    }
+
+    private func toolButton(_ tool: CanvasTool, icon: String, tip: String) -> some View {
+        let selected = controller.activeTool == tool
+        return Button {
+            controller.activeTool = tool
+        } label: {
+            Image(systemName: icon)
+                .font(.system(size: 12, weight: selected ? .semibold : .regular))
+                .foregroundStyle(selected ? Color.white : Color.primary.opacity(0.82))
+                .frame(width: 28, height: 26)
+                .background(
+                    selected ? Color(nsColor: AxolotlPalette.nsColor(fromHex: "#F48FB1")).opacity(0.32) : Color.clear,
+                    in: RoundedRectangle(cornerRadius: 7)
+                )
+        }
+        .buttonStyle(.plain)
+        .help(tip)
+    }
+
+    // MARK: - Bottom Right: Zoom Controls
+
+    private var zoomControlPill: some View {
+        let pct = Int(round(controller.project.viewport.zoom * 100.0))
+        return HStack(spacing: 2) {
+            Button(action: onZoomOut) {
+                Image(systemName: "minus")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .frame(width: 22, height: 24)
+            }
+            .buttonStyle(.plain)
+
+            Button(action: onResetZoom) {
+                Text("\(pct)%")
+                    .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+                    .frame(minWidth: 38)
+            }
+            .buttonStyle(.plain)
+            .help(l10n.t("zoom.reset"))
+
+            Button(action: onZoomIn) {
+                Image(systemName: "plus")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .frame(width: 22, height: 24)
+            }
+            .buttonStyle(.plain)
+
+            Divider().frame(height: 14).opacity(0.3).padding(.horizontal, 2)
+
+            Button(action: onFitAll) {
+                Image(systemName: "viewfinder")
+                    .font(.system(size: 11, weight: .medium))
+                    .frame(width: 24, height: 24)
+            }
+            .buttonStyle(.plain)
+            .help(l10n.t("zoom.fit"))
+        }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 3)
+        .background(.ultraThinMaterial, in: Capsule())
+        .overlay(Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.8))
+    }
+
+    // MARK: - Popovers
+
+    private var projectPickerPopover: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(l10n.t("project.title"))
+                .font(.system(size: 12.5, weight: .semibold))
+
+            HStack(spacing: 6) {
+                TextField(l10n.t("project.new_placeholder"), text: $newProjectName)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(size: 11.5))
+                    .onSubmit { createProjectFromField() }
+                Button(l10n.t("project.create")) {
+                    createProjectFromField()
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+            }
+
+            Divider().opacity(0.3)
+
+            ScrollView {
+                VStack(spacing: 4) {
+                    ForEach(controller.projects) { p in
+                        let isActive = (p.id == controller.project.id)
+                        HStack {
+                            Button {
+                                controller.switchProject(id: p.id)
+                                showProjectSheet = false
+                            } label: {
+                                HStack {
+                                    Image(systemName: isActive ? "checkmark.circle.fill" : "circle")
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(isActive ? Color.pink : Color.secondary)
+                                    Text(p.name)
+                                        .font(.system(size: 12, weight: isActive ? .semibold : .regular))
+                                    Spacer()
+                                    Text("\(p.itemCount)")
+                                        .font(.system(size: 10).monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                }
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+
+                            if controller.projects.count > 1 {
+                                Button(role: .destructive) {
+                                    controller.deleteProject(id: p.id)
+                                } label: {
+                                    Image(systemName: "trash")
+                                        .font(.system(size: 10.5))
+                                        .foregroundStyle(.secondary)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .background(isActive ? Color.primary.opacity(0.08) : Color.clear, in: RoundedRectangle(cornerRadius: 6))
+                    }
+                }
+            }
+            .frame(maxHeight: 200)
+        }
+        .padding(12)
+        .frame(width: 268)
+    }
+
+    private func createProjectFromField() {
+        let name = newProjectName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return }
+        controller.createNewProject(name: name)
+        newProjectName = ""
+        showProjectSheet = false
+    }
+
+    private var appearancePopover: some View {
+        VStack(alignment: .leading, spacing: 11) {
+            Text(l10n.t("appearance.title"))
+                .font(.system(size: 12.5, weight: .semibold))
+
+            // Background Mode
+            Picker("", selection: Binding(
+                get: { controller.project.backgroundMode },
+                set: { mode in
+                    controller.updateProjectAppearance { p in
+                        p.backgroundMode = mode
+                        if mode == .transparent {
+                            p.backgroundOpacity = 0.0
+                        } else if p.backgroundOpacity < 0.1 {
+                            p.backgroundOpacity = 0.92
+                        }
+                    }
+                }
+            )) {
+                Text(l10n.t("appearance.mode_color")).tag(BackgroundMode.color)
+                Text(l10n.t("appearance.mode_image")).tag(BackgroundMode.image)
+                Text(l10n.t("appearance.mode_transparent")).tag(BackgroundMode.transparent)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+
+            if controller.project.backgroundMode == .color {
+                HStack(spacing: 6) {
+                    ForEach(["#141720", "#1E1F29", "#0E1A1F", "#1B1622", "#F4F5F7", "#EFECE6"], id: \.self) { hex in
+                        Button {
+                            controller.updateProjectAppearance { $0.backgroundColorHex = hex }
+                        } label: {
+                            Circle()
+                                .fill(Color(nsColor: AxolotlPalette.nsColor(fromHex: hex)))
+                                .frame(width: 20, height: 20)
+                                .overlay(
+                                    Circle().strokeBorder(
+                                        controller.project.backgroundColorHex == hex ? Color.pink : Color.white.opacity(0.25),
+                                        lineWidth: controller.project.backgroundColorHex == hex ? 2 : 1
+                                    )
+                                )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            } else if controller.project.backgroundMode == .image {
+                Button(l10n.t("appearance.choose_wallpaper")) {
+                    let panel = NSOpenPanel()
+                    panel.allowedContentTypes = [.image]
+                    panel.allowsMultipleSelection = false
+                    if panel.runModal() == .OK, let url = panel.url {
+                        controller.setBackgroundWallpaper(from: url)
+                    }
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+
+            // Opacity slider (0% = PureRef transparent -> 100% solid)
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text(l10n.t("appearance.opacity"))
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Text("\(Int(round(controller.project.backgroundOpacity * 100)))%")
+                        .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                }
+                Slider(
+                    value: Binding(
+                        get: { controller.project.backgroundOpacity },
+                        set: { val in
+                            controller.updateProjectAppearance { p in
+                                p.backgroundOpacity = val
+                                if val > 0.02 && p.backgroundMode == .transparent {
+                                    p.backgroundMode = .color
+                                }
+                            }
+                        }
+                    ),
+                    in: 0.0...1.0
+                )
+            }
+
+            // Grid Style
+            HStack {
+                Text(l10n.t("appearance.grid"))
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Picker("", selection: Binding(
+                    get: { controller.project.gridStyle },
+                    set: { style in
+                        controller.updateProjectAppearance { $0.gridStyle = style }
+                    }
+                )) {
+                    Text(l10n.t("appearance.grid_dots")).tag(CanvasGridStyle.dots)
+                    Text(l10n.t("appearance.grid_lines")).tag(CanvasGridStyle.lines)
+                    Text(l10n.t("appearance.grid_none")).tag(CanvasGridStyle.none)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(width: 170)
+            }
+
+            Divider().opacity(0.3)
+
+            HStack {
+                Text(l10n.t("settings.language"))
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Picker("", selection: Binding(
+                    get: { controller.preferences.language },
+                    set: { controller.updateLanguage($0) }
+                )) {
+                    Text(l10n.t("settings.language.system")).tag(AppLanguage.system)
+                    Text(l10n.t("settings.language.en")).tag(AppLanguage.en)
+                    Text(l10n.t("settings.language.fr")).tag(AppLanguage.fr)
+                }
+                .pickerStyle(.menu)
+                .labelsHidden()
+                .frame(width: 105)
+            }
+        }
+        .padding(12)
+        .frame(width: 280)
+    }
+
+    private var colorPalettePopover: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(l10n.t("palette.title"))
+                .font(.system(size: 11.5, weight: .semibold))
+
+            LazyVGrid(columns: Array(repeating: GridItem(.fixed(24), spacing: 7), count: 6), spacing: 7) {
+                ForEach(AxolotlPalette.swatches, id: \.self) { hex in
+                    let selected = controller.activeColorHex.lowercased() == hex.lowercased()
+                    Button {
+                        controller.activeColorHex = hex
+                    } label: {
+                        Circle()
+                            .fill(Color(nsColor: AxolotlPalette.nsColor(fromHex: hex)))
+                            .frame(width: 22, height: 22)
+                            .overlay(
+                                Circle().strokeBorder(
+                                    selected ? Color.white : Color.white.opacity(0.2),
+                                    lineWidth: selected ? 2.2 : 0.8
+                                )
+                            )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text(l10n.t("palette.stroke_width"))
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Text("\(Int(round(controller.activeStrokeWidth))) pt")
+                        .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+                }
+                Slider(
+                    value: Binding(
+                        get: { controller.activeStrokeWidth },
+                        set: { controller.activeStrokeWidth = $0 }
+                    ),
+                    in: 1.5...14.0
+                )
+            }
+
+            HStack {
+                Text(l10n.t("palette.shape_kind"))
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Picker("", selection: $controller.activeShapeKind) {
+                    Text("▢").tag(ShapeKind.roundedRect)
+                    Text("▭").tag(ShapeKind.rectangle)
+                    Text("○").tag(ShapeKind.ellipse)
+                    Text("◇").tag(ShapeKind.diamond)
+                    Text("⬭").tag(ShapeKind.pill)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(width: 145)
+            }
+        }
+        .padding(12)
+        .frame(width: 230)
+    }
+
+    private var mcpPopover: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(l10n.t("mcp.title"))
+                .font(.system(size: 12.5, weight: .semibold))
+            Text(l10n.t("mcp.subtitle"))
+                .font(.system(size: 10.5))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            Text(controller.mcpConfigSnippet())
+                .font(.system(size: 10, design: .monospaced))
+                .padding(8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.black.opacity(0.28), in: RoundedRectangle(cornerRadius: 7))
+
+            Button(l10n.t("mcp.copy_button")) {
+                controller.copyMCPConfigToClipboard()
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.small)
+            .frame(maxWidth: .infinity)
+        }
+        .padding(12)
+        .frame(width: 320)
+    }
+}

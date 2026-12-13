@@ -1,0 +1,74 @@
+{
+  "app.name": "Axolotl",
+  "app.quit": "Quitter Axolotl",
+  "app.tooltip": "Axolotl : Espace Moodboard et Diagrammes Infini",
+
+  "menu.open_space": "Ouvrir l'espace Axolotl",
+
+  "project.title": "Projets",
+  "project.default_name": "Espace principal",
+  "project.new_placeholder": "Nom du projet...",
+  "project.create": "Créer",
+
+  "hud.appearance": "Fond du projet, opacité et grille",
+  "hud.pureref_mode": "Flottant",
+  "hud.pureref_tooltip": "Mode flottant façon PureRef (toujours au-dessus, fond transparent)",
+  "hud.fullscreen_space": "Bureau Plein Écran (Ctrl+Cmd+F)",
+  "hud.mcp_tooltip": "Configuration du serveur MCP intégré pour agents et LLM",
+
+  "appearance.title": "Apparence du tableau",
+  "appearance.mode_color": "Couleur",
+  "appearance.mode_image": "Image",
+  "appearance.mode_transparent": "Transparent",
+  "appearance.choose_wallpaper": "Choisir un fond d'écran...",
+  "appearance.opacity": "Opacité du fond",
+  "appearance.grid": "Grille",
+  "appearance.grid_dots": "Points",
+  "appearance.grid_lines": "Lignes",
+  "appearance.grid_none": "Aucune",
+
+  "tool.select": "Sélection et déplacement (V)",
+  "tool.hand": "Main / Déplacer la vue (H ou Espace)",
+  "tool.pen": "Stylo / Stylet avec pression (P)",
+  "tool.arrow": "Flèche / Connecteur (A)",
+  "tool.frame": "Cadre / Groupe (F)",
+  "tool.shape": "Forme (R)",
+  "tool.markdown": "Note Markdown (T)",
+  "tool.code": "Bloc de code (C)",
+  "tool.weblink": "Lien Web / Iframe (L)",
+
+  "palette.tooltip": "Palette de couleurs, épaisseur et forme",
+  "palette.title": "Couleur et trait",
+  "palette.stroke_width": "Épaisseur",
+  "palette.shape_kind": "Forme",
+
+  "action.undo": "Annuler",
+  "action.redo": "Rétablir",
+  "zoom.reset": "Zoom 100 % (Cmd+1)",
+  "zoom.fit": "Tout cadrer (Cmd+0)",
+
+  "item.markdown_default_title": "Note",
+  "item.markdown_default_body": "# Titre\n- Double-clic pour éditer en Markdown",
+  "item.code_default_title": "Code",
+  "item.frame_default_title": "Section",
+  "item.shape_default_title": "Bloc",
+
+  "editor.title_placeholder": "Titre...",
+  "editor.url_placeholder": "https://...",
+  "editor.done": "OK",
+
+  "code.copy": "Copier",
+  "code.copied": "Code copié dans le presse-papiers.",
+  "web.embed_mode": "Iframe",
+  "web.card_mode": "Carte",
+
+  "mcp.title": "Serveur MCP intégré",
+  "mcp.subtitle": "Connectez un agent ou un LLM pour lire, annoter et construire des diagrammes en direct sur vos tableaux Axolotl.",
+  "mcp.copy_button": "Copier la config MCP",
+  "mcp.copied": "Configuration MCP copiée dans le presse-papiers.",
+
+  "settings.language": "Langue",
+  "settings.language.system": "Système",
+  "settings.language.en": "English",
+  "settings.language.fr": "Français"
+}

@@ -1,0 +1,74 @@
+{
+  "app.name": "Axolotl",
+  "app.quit": "Quit Axolotl",
+  "app.tooltip": "Axolotl: Infinite Moodboard & Diagram Space",
+
+  "menu.open_space": "Open Axolotl Board",
+
+  "project.title": "Projects",
+  "project.default_name": "Main Space",
+  "project.new_placeholder": "New project name...",
+  "project.create": "Create",
+
+  "hud.appearance": "Project background, opacity and grid",
+  "hud.pureref_mode": "Float",
+  "hud.pureref_tooltip": "PureRef floating mode (always on top, transparent background)",
+  "hud.fullscreen_space": "Toggle Full-Screen Space (Ctrl+Cmd+F)",
+  "hud.mcp_tooltip": "Built-in MCP server config for LLMs and agents",
+
+  "appearance.title": "Board Appearance",
+  "appearance.mode_color": "Color",
+  "appearance.mode_image": "Wallpaper",
+  "appearance.mode_transparent": "Clear",
+  "appearance.choose_wallpaper": "Choose background image...",
+  "appearance.opacity": "Background opacity",
+  "appearance.grid": "Grid",
+  "appearance.grid_dots": "Dots",
+  "appearance.grid_lines": "Lines",
+  "appearance.grid_none": "None",
+
+  "tool.select": "Select & Move (V)",
+  "tool.hand": "Pan Canvas (H or Space)",
+  "tool.pen": "Stylus / Pressure Pen (P)",
+  "tool.arrow": "Connect Arrow (A)",
+  "tool.frame": "Group Frame (F)",
+  "tool.shape": "Shape (R)",
+  "tool.markdown": "Markdown Note (T)",
+  "tool.code": "Code Block (C)",
+  "tool.weblink": "Web Link / Iframe (L)",
+
+  "palette.tooltip": "Color palette, stroke width and shape style",
+  "palette.title": "Color & Stroke",
+  "palette.stroke_width": "Stroke width",
+  "palette.shape_kind": "Shape",
+
+  "action.undo": "Undo",
+  "action.redo": "Redo",
+  "zoom.reset": "Reset zoom to 100% (Cmd+1)",
+  "zoom.fit": "Fit all content (Cmd+0)",
+
+  "item.markdown_default_title": "Note",
+  "item.markdown_default_body": "# Heading\n- Double-click to edit Markdown",
+  "item.code_default_title": "Code",
+  "item.frame_default_title": "Section",
+  "item.shape_default_title": "Node",
+
+  "editor.title_placeholder": "Title...",
+  "editor.url_placeholder": "https://...",
+  "editor.done": "Done",
+
+  "code.copy": "Copy",
+  "code.copied": "Code copied to clipboard.",
+  "web.embed_mode": "Iframe",
+  "web.card_mode": "Card",
+
+  "mcp.title": "Built-in MCP Server",
+  "mcp.subtitle": "Connect Claude, Antigravity, or any MCP client to read and draw directly on your Axolotl boards in real time.",
+  "mcp.copy_button": "Copy MCP Config",
+  "mcp.copied": "MCP JSON config copied to clipboard.",
+
+  "settings.language": "Language",
+  "settings.language.system": "System",
+  "settings.language.en": "English",
+  "settings.language.fr": "Français"
+}
