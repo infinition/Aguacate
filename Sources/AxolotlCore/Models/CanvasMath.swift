@@ -1,6 +1,10 @@
-import AppKit
 import CoreGraphics
 import Foundation
+#if canImport(AppKit)
+import AppKit
+#elseif canImport(UIKit)
+import UIKit
+#endif
 
 public enum CanvasMath {
     public static let minZoom: Double = 0.08
@@ -112,18 +116,29 @@ public enum AxolotlPalette {
         "#141720"  // Deep studio dark
     ]
 
-    public static func nsColor(fromHex hex: String, alpha: CGFloat = 1.0) -> NSColor {
+    public static func rgbaComponents(fromHex hex: String) -> (r: CGFloat, g: CGFloat, b: CGFloat) {
         var cleaned = hex.trimmingCharacters(in: .whitespacesAndNewlines)
         if cleaned.hasPrefix("#") {
             cleaned.removeFirst()
         }
         guard cleaned.count == 6, let value = UInt64(cleaned, radix: 16) else {
-            return NSColor(calibratedRed: 0.12, green: 0.14, blue: 0.19, alpha: alpha)
+            return (0.12, 0.14, 0.19)
         }
         let r = CGFloat((value >> 16) & 0xFF) / 255.0
         let g = CGFloat((value >> 8) & 0xFF) / 255.0
         let b = CGFloat(value & 0xFF) / 255.0
-        return NSColor(calibratedRed: r, green: g, blue: b, alpha: alpha)
+        return (r, g, b)
+    }
+
+    public static func cgColor(fromHex hex: String, alpha: CGFloat = 1.0) -> CGColor {
+        let c = rgbaComponents(fromHex: hex)
+        return CGColor(srgbRed: c.r, green: c.g, blue: c.b, alpha: alpha)
+    }
+
+    #if canImport(AppKit)
+    public static func nsColor(fromHex hex: String, alpha: CGFloat = 1.0) -> NSColor {
+        let c = rgbaComponents(fromHex: hex)
+        return NSColor(calibratedRed: c.r, green: c.g, blue: c.b, alpha: alpha)
     }
 
     public static func hexString(from color: NSColor) -> String {
@@ -133,4 +148,10 @@ public enum AxolotlPalette {
         let b = Int(round(rgb.blueComponent * 255.0))
         return String(format: "#%02X%02X%02X", min(max(r, 0), 255), min(max(g, 0), 255), min(max(b, 0), 255))
     }
+    #elseif canImport(UIKit)
+    public static func uiColor(fromHex hex: String, alpha: CGFloat = 1.0) -> UIColor {
+        let c = rgbaComponents(fromHex: hex)
+        return UIColor(red: c.r, green: c.g, blue: c.b, alpha: alpha)
+    }
+    #endif
 }

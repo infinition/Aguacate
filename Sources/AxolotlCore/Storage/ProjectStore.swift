@@ -14,7 +14,7 @@ public final class ProjectStore: @unchecked Sendable {
             self.rootDirectory = rootDirectory
         } else {
             let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-                ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support")
+                ?? URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
             self.rootDirectory = appSupport.appendingPathComponent("Axolotl", isDirectory: true)
         }
         self.preferencesURL = self.rootDirectory.appendingPathComponent("preferences.json")
@@ -101,12 +101,16 @@ public final class ProjectStore: @unchecked Sendable {
             let data = try encoder.encode(stamped)
             try data.write(to: boardURL, options: .atomic)
             if notifyExternal {
+                #if os(macOS)
                 DistributedNotificationCenter.default().postNotificationName(
                     Self.boardDidChangeNotification,
                     object: stamped.id,
                     userInfo: nil,
                     deliverImmediately: true
                 )
+                #else
+                NotificationCenter.default.post(name: Self.boardDidChangeNotification, object: stamped.id)
+                #endif
             }
         } catch {}
     }

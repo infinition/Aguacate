@@ -1,5 +1,9 @@
-import AppKit
 import Foundation
+#if canImport(AppKit)
+import AppKit
+#elseif canImport(UIKit)
+import UIKit
+#endif
 
 public enum AxolotlPluginCommandKind: String, Codable, Sendable {
     case shell
@@ -235,9 +239,15 @@ public final class PluginManager: @unchecked Sendable {
             guard let url = URL(string: template) else {
                 return PluginExecutionResult(success: false, message: "Invalid plugin URL template.", patch: nil)
             }
+            #if canImport(AppKit)
             DispatchQueue.main.async {
                 NSWorkspace.shared.open(url)
             }
+            #elseif canImport(UIKit)
+            DispatchQueue.main.async {
+                UIApplication.shared.open(url)
+            }
+            #endif
             return PluginExecutionResult(success: true, message: command.title, patch: nil)
 
         case .webhook:
@@ -253,6 +263,7 @@ public final class PluginManager: @unchecked Sendable {
             return PluginExecutionResult(success: true, message: "Sent to \(url.host ?? urlStr)", patch: nil)
 
         case .shell:
+            #if os(macOS)
             guard let relExec = command.executable, !relExec.isEmpty else {
                 return PluginExecutionResult(success: false, message: "Missing executable in plugin command.", patch: nil)
             }
@@ -302,6 +313,9 @@ public final class PluginManager: @unchecked Sendable {
                 return PluginExecutionResult(success: true, message: patch.statusMessage ?? command.title, patch: patch)
             }
             return PluginExecutionResult(success: true, message: command.title, patch: nil)
+            #else
+            return PluginExecutionResult(success: false, message: "Shell plugins are only supported on macOS.", patch: nil)
+            #endif
         }
     }
 

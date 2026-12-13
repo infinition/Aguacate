@@ -256,11 +256,14 @@ public struct InkPoint: Codable, Equatable, Sendable {
     public let x: Double
     public let y: Double
     public let pressure: Double
+    /// Optional stylus tilt altitude in radians (Apple Pencil on iPadOS / tilt tablets on macOS).
+    public let altitude: Double?
 
-    public init(x: Double, y: Double, pressure: Double = 0.5) {
+    public init(x: Double, y: Double, pressure: Double = 0.5, altitude: Double? = nil) {
         self.x = x
         self.y = y
         self.pressure = min(max(pressure, 0.05), 1.0)
+        self.altitude = altitude
     }
 }
 
@@ -284,7 +287,10 @@ public struct InkStroke: Codable, Identifiable, Equatable, Sendable {
 }
 
 public struct BoardProject: Codable, Identifiable, Equatable, Sendable {
+    public static let currentSchemaVersion = 1
+
     public let id: String
+    public var schemaVersion: Int
     public var name: String
     public var createdAt: Date
     public var updatedAt: Date
@@ -302,6 +308,7 @@ public struct BoardProject: Codable, Identifiable, Equatable, Sendable {
 
     public init(
         id: String = UUID().uuidString,
+        schemaVersion: Int = BoardProject.currentSchemaVersion,
         name: String = "Untitled Board",
         createdAt: Date = Date(),
         updatedAt: Date = Date(),
@@ -317,6 +324,7 @@ public struct BoardProject: Codable, Identifiable, Equatable, Sendable {
         strokes: [InkStroke] = []
     ) {
         self.id = id
+        self.schemaVersion = schemaVersion
         self.name = name
         self.createdAt = createdAt
         self.updatedAt = updatedAt
@@ -333,7 +341,7 @@ public struct BoardProject: Codable, Identifiable, Equatable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, name, createdAt, updatedAt, backgroundMode, backgroundColorHex
+        case id, schemaVersion, name, createdAt, updatedAt, backgroundMode, backgroundColorHex
         case backgroundImageFilename, backgroundOpacity, gridStyle, gridCellSize
         case viewport, items, connections, strokes
     }
@@ -341,6 +349,7 @@ public struct BoardProject: Codable, Identifiable, Equatable, Sendable {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(String.self, forKey: .id)
+        schemaVersion = try c.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? 1
         name = try c.decodeIfPresent(String.self, forKey: .name) ?? "Untitled Board"
         createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
         updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? Date()
