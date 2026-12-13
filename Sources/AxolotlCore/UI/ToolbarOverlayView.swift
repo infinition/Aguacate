@@ -56,6 +56,23 @@ public struct TopLeftProjectHUD: View {
             .popover(isPresented: $showAppearanceSheet, arrowEdge: .bottom) {
                 appearancePopover
             }
+
+            Button {
+                controller.isLayersPanelOpen.toggle()
+                controller.onHUDVisibilityChanged?()
+            } label: {
+                Image(systemName: "square.3.layers.3d")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(controller.isLayersPanelOpen ? Color.pink : Color.primary)
+                    .frame(width: 26, height: 24)
+                    .background(
+                        controller.isLayersPanelOpen ? Color.pink.opacity(0.16) : Color.clear,
+                        in: Capsule()
+                    )
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(l10n.t("layers.tooltip"))
         }
         .padding(.horizontal, 4)
         .padding(.vertical, 3)
@@ -271,6 +288,7 @@ public struct TopRightModeHUD: View {
     @ObservedObject var l10n: L10n = .shared
 
     @State private var showMCPPopover = false
+    @State private var showPluginsPopover = false
 
     public init(controller: BoardController) {
         self.controller = controller
@@ -311,6 +329,17 @@ public struct TopRightModeHUD: View {
                 .help(l10n.t("hud.pureref_tooltip"))
 
                 Button {
+                    controller.toggleReadingMode()
+                } label: {
+                    Image(systemName: "eye.slash")
+                        .font(.system(size: 11, weight: .medium))
+                        .frame(width: 26, height: 24)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(l10n.t("hud.reading_mode"))
+
+                Button {
                     controller.onToggleFullScreenRequested?()
                 } label: {
                     Image(systemName: controller.isFullScreenSpace ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
@@ -322,6 +351,21 @@ public struct TopRightModeHUD: View {
                 .help(l10n.t("hud.fullscreen_space"))
 
                 Divider().frame(height: 16).opacity(0.35)
+
+                Button {
+                    controller.reloadPlugins()
+                    showPluginsPopover.toggle()
+                } label: {
+                    Image(systemName: "puzzlepiece.extension")
+                        .font(.system(size: 11, weight: .medium))
+                        .frame(width: 26, height: 24)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(l10n.t("plugins.tooltip"))
+                .popover(isPresented: $showPluginsPopover, arrowEdge: .bottom) {
+                    pluginsPopover
+                }
 
                 Button {
                     showMCPPopover.toggle()
@@ -370,6 +414,288 @@ public struct TopRightModeHUD: View {
         }
         .padding(12)
         .frame(width: 320)
+    }
+
+    private var pluginsPopover: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text(l10n.t("plugins.title"))
+                    .font(.system(size: 12.5, weight: .semibold))
+                Spacer()
+                Button {
+                    controller.reloadPlugins()
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 11))
+                }
+                .buttonStyle(.plain)
+            }
+
+            Text(l10n.t("plugins.subtitle"))
+                .font(.system(size: 10.5))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            if controller.plugins.isEmpty {
+                Text(l10n.t("plugins.empty"))
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .padding(.vertical, 6)
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(controller.plugins) { plugin in
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack {
+                                    Text(plugin.manifest.name)
+                                        .font(.system(size: 11.5, weight: .semibold))
+                                    Spacer()
+                                    Text("v\(plugin.manifest.version)")
+                                        .font(.system(size: 9.5).monospaced())
+                                        .foregroundStyle(.secondary)
+                                }
+                                if !plugin.manifest.description.isEmpty {
+                                    Text(plugin.manifest.description)
+                                        .font(.system(size: 10))
+                                        .foregroundStyle(.secondary)
+                                }
+                                ForEach(plugin.manifest.commands) { cmd in
+                                    Button {
+                                        controller.runPluginCommand(pluginID: plugin.id, commandID: cmd.id)
+                                        showPluginsPopover = false
+                                    } label: {
+                                        HStack(spacing: 6) {
+                                            Image(systemName: "play.fill")
+                                                .font(.system(size: 8.5))
+                                                .foregroundStyle(Color.pink)
+                                            Text(cmd.title)
+                                                .font(.system(size: 11))
+                                            Spacer()
+                                        }
+                                        .padding(.horizontal, 7)
+                                        .padding(.vertical, 4)
+                                        .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 6))
+                                        .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                            .padding(8)
+                            .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
+                        }
+                    }
+                }
+                .frame(maxHeight: 200)
+            }
+
+            Divider().opacity(0.3)
+
+            HStack(spacing: 8) {
+                Button(l10n.t("plugins.create_sample")) {
+                    controller.installStarterPlugin()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+
+                Button(l10n.t("plugins.open_folder")) {
+                    controller.openPluginsFolder()
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+            }
+        }
+        .padding(12)
+        .frame(width: 310)
+    }
+}
+
+// MARK: - Floating Layers & Dynamic Groups Panel (Collapsed by Default)
+
+public struct LayersPanelHUD: View {
+    @ObservedObject var controller: BoardController
+    @ObservedObject var l10n: L10n = .shared
+
+    public init(controller: BoardController) {
+        self.controller = controller
+    }
+
+    public var body: some View {
+        let sortedItems = controller.project.items.sorted { $0.zIndex > $1.zIndex }
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Text(l10n.t("layers.title"))
+                    .font(.system(size: 12, weight: .semibold))
+                Text("\(sortedItems.count)")
+                    .font(.system(size: 10, weight: .medium).monospacedDigit())
+                    .foregroundStyle(.secondary)
+                Spacer()
+                if controller.selectedItemIDs.count >= 2 {
+                    Button {
+                        controller.groupSelection()
+                    } label: {
+                        Image(systemName: "rectangle.3.group")
+                            .font(.system(size: 11))
+                            .frame(width: 22, height: 20)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help(l10n.t("ctx.group"))
+                }
+                if controller.project.items.contains(where: { controller.selectedItemIDs.contains($0.id) && $0.groupID != nil }) {
+                    Button {
+                        controller.ungroupSelection()
+                    } label: {
+                        Image(systemName: "rectangle.3.group.fill")
+                            .font(.system(size: 11))
+                            .foregroundStyle(Color.pink)
+                            .frame(width: 22, height: 20)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help(l10n.t("ctx.ungroup"))
+                }
+                Button {
+                    controller.isLayersPanelOpen = false
+                    controller.onHUDVisibilityChanged?()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 20, height: 20)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+
+            Divider().opacity(0.25)
+
+            if sortedItems.isEmpty {
+                Text(l10n.t("layers.empty"))
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .padding(.vertical, 8)
+            } else {
+                ScrollView {
+                    VStack(spacing: 3) {
+                        ForEach(sortedItems) { item in
+                            layerRow(item)
+                        }
+                    }
+                }
+                .frame(maxHeight: 340)
+            }
+        }
+        .padding(10)
+        .frame(width: 248)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.white.opacity(0.14), lineWidth: 0.85))
+        .shadow(color: Color.black.opacity(0.28), radius: 12, y: 4)
+    }
+
+    private func layerRow(_ item: BoardItem) -> some View {
+        let isSelected = controller.selectedItemIDs.contains(item.id)
+        let grid = item.gridMetadata(cellSize: controller.project.gridCellSize)
+        return HStack(spacing: 5) {
+            Button {
+                controller.selectedItemIDs = controller.expandedGroupIDs(for: item.id)
+                controller.selectedConnectionIDs.removeAll()
+                controller.selectedStrokeIDs.removeAll()
+                controller.onCanvasNeedsRedraw?()
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: iconName(for: item.kind))
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(Color(nsColor: AxolotlPalette.nsColor(fromHex: item.strokeColorHex)))
+                        .frame(width: 14)
+
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(item.title.isEmpty ? item.kind.rawValue.capitalized : item.title)
+                            .font(.system(size: 11, weight: isSelected ? .semibold : .regular))
+                            .lineLimit(1)
+                            .opacity(item.isHidden ? 0.45 : 1.0)
+                        HStack(spacing: 4) {
+                            Text(grid.cell)
+                                .font(.system(size: 9).monospaced())
+                                .foregroundStyle(.secondary)
+                            if let gName = item.groupName, !gName.isEmpty {
+                                Text(gName)
+                                    .font(.system(size: 8.5, weight: .medium))
+                                    .foregroundStyle(Color.pink)
+                                    .lineLimit(1)
+                            }
+                        }
+                    }
+                    Spacer()
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                controller.moveItemLayer(id: item.id, up: true)
+            } label: {
+                Image(systemName: "chevron.up")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 16, height: 18)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                controller.moveItemLayer(id: item.id, up: false)
+            } label: {
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 16, height: 18)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                controller.toggleItemHidden(id: item.id)
+            } label: {
+                Image(systemName: item.isHidden ? "eye.slash" : "eye")
+                    .font(.system(size: 10))
+                    .foregroundStyle(item.isHidden ? Color.secondary : Color.primary.opacity(0.75))
+                    .frame(width: 18, height: 18)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                controller.toggleItemLocked(id: item.id)
+            } label: {
+                Image(systemName: item.isLocked ? "lock.fill" : "lock.open")
+                    .font(.system(size: 9.5))
+                    .foregroundStyle(item.isLocked ? Color.pink : Color.secondary.opacity(0.65))
+                    .frame(width: 18, height: 18)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 4)
+        .background(
+            isSelected ? Color.pink.opacity(0.18) : Color.clear,
+            in: RoundedRectangle(cornerRadius: 6)
+        )
+    }
+
+    private func iconName(for kind: BoardItemKind) -> String {
+        switch kind {
+        case .image: return "photo"
+        case .gif: return "sparkles.rectangle.stack"
+        case .video: return "film"
+        case .livePhoto: return "livephoto"
+        case .markdown: return "doc.text"
+        case .code: return "chevron.left.forwardslash.chevron.right"
+        case .webLink: return "globe"
+        case .shape: return "square.on.circle"
+        case .frame: return "rectangle.dashed"
+        case .model3D: return "cube"
+        }
     }
 }
 

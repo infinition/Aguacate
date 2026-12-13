@@ -68,6 +68,7 @@ public struct BoardItem: Codable, Identifiable, Equatable, Sendable {
     public var y: Double
     public var width: Double
     public var height: Double
+    public var rotationDegrees: Double
     public var zIndex: Int
 
     public var colorHex: String
@@ -90,6 +91,9 @@ public struct BoardItem: Codable, Identifiable, Equatable, Sendable {
     public var isWebEmbedActive: Bool
 
     public var isLocked: Bool
+    public var isHidden: Bool
+    public var groupID: String?
+    public var groupName: String?
 
     public var frame: CGRect {
         get { CGRect(x: x, y: y, width: width, height: height) }
@@ -101,6 +105,10 @@ public struct BoardItem: Codable, Identifiable, Equatable, Sendable {
         }
     }
 
+    public func gridMetadata(cellSize: Double = 160.0) -> GridCoordinateMetadata {
+        GridCoordinateMetadata.from(rect: frame, cellSize: cellSize)
+    }
+
     public init(
         id: String = UUID().uuidString,
         kind: BoardItemKind,
@@ -108,6 +116,7 @@ public struct BoardItem: Codable, Identifiable, Equatable, Sendable {
         y: Double,
         width: Double,
         height: Double,
+        rotationDegrees: Double = 0,
         zIndex: Int = 0,
         colorHex: String = "#1F2430",
         strokeColorHex: String = "#5B8DEF",
@@ -122,7 +131,10 @@ public struct BoardItem: Codable, Identifiable, Equatable, Sendable {
         mediaFormat: String? = nil,
         urlString: String? = nil,
         isWebEmbedActive: Bool = false,
-        isLocked: Bool = false
+        isLocked: Bool = false,
+        isHidden: Bool = false,
+        groupID: String? = nil,
+        groupName: String? = nil
     ) {
         self.id = id
         self.kind = kind
@@ -130,6 +142,7 @@ public struct BoardItem: Codable, Identifiable, Equatable, Sendable {
         self.y = y
         self.width = max(40, width)
         self.height = max(32, height)
+        self.rotationDegrees = rotationDegrees
         self.zIndex = zIndex
         self.colorHex = colorHex
         self.strokeColorHex = strokeColorHex
@@ -145,6 +158,46 @@ public struct BoardItem: Codable, Identifiable, Equatable, Sendable {
         self.urlString = urlString
         self.isWebEmbedActive = isWebEmbedActive
         self.isLocked = isLocked
+        self.isHidden = isHidden
+        self.groupID = groupID
+        self.groupName = groupName
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, kind, x, y, width, height, rotationDegrees, zIndex
+        case colorHex, strokeColorHex, textColorHex, opacity
+        case title, textContent, codeLanguage, shapeKind
+        case mediaAssetFilename, pairedVideoFilename, mediaFormat
+        case urlString, isWebEmbedActive, isLocked, isHidden, groupID, groupName
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        kind = try c.decode(BoardItemKind.self, forKey: .kind)
+        x = try c.decode(Double.self, forKey: .x)
+        y = try c.decode(Double.self, forKey: .y)
+        width = max(40, try c.decode(Double.self, forKey: .width))
+        height = max(32, try c.decode(Double.self, forKey: .height))
+        rotationDegrees = try c.decodeIfPresent(Double.self, forKey: .rotationDegrees) ?? 0
+        zIndex = try c.decodeIfPresent(Int.self, forKey: .zIndex) ?? 0
+        colorHex = try c.decodeIfPresent(String.self, forKey: .colorHex) ?? "#1F2430"
+        strokeColorHex = try c.decodeIfPresent(String.self, forKey: .strokeColorHex) ?? "#5B8DEF"
+        textColorHex = try c.decodeIfPresent(String.self, forKey: .textColorHex) ?? "#F3F5F9"
+        opacity = try c.decodeIfPresent(Double.self, forKey: .opacity) ?? 1.0
+        title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
+        textContent = try c.decodeIfPresent(String.self, forKey: .textContent) ?? ""
+        codeLanguage = try c.decodeIfPresent(String.self, forKey: .codeLanguage) ?? "swift"
+        shapeKind = try c.decodeIfPresent(ShapeKind.self, forKey: .shapeKind) ?? .roundedRect
+        mediaAssetFilename = try c.decodeIfPresent(String.self, forKey: .mediaAssetFilename)
+        pairedVideoFilename = try c.decodeIfPresent(String.self, forKey: .pairedVideoFilename)
+        mediaFormat = try c.decodeIfPresent(String.self, forKey: .mediaFormat)
+        urlString = try c.decodeIfPresent(String.self, forKey: .urlString)
+        isWebEmbedActive = try c.decodeIfPresent(Bool.self, forKey: .isWebEmbedActive) ?? false
+        isLocked = try c.decodeIfPresent(Bool.self, forKey: .isLocked) ?? false
+        isHidden = try c.decodeIfPresent(Bool.self, forKey: .isHidden) ?? false
+        groupID = try c.decodeIfPresent(String.self, forKey: .groupID)
+        groupName = try c.decodeIfPresent(String.self, forKey: .groupName)
     }
 }
 
@@ -241,6 +294,7 @@ public struct BoardProject: Codable, Identifiable, Equatable, Sendable {
     /// Overall canvas backdrop opacity (`0.0` = fully transparent PureRef style, `1.0` = opaque).
     public var backgroundOpacity: Double
     public var gridStyle: CanvasGridStyle
+    public var gridCellSize: Double
     public var viewport: CanvasViewport
     public var items: [BoardItem]
     public var connections: [BoardConnection]
@@ -256,6 +310,7 @@ public struct BoardProject: Codable, Identifiable, Equatable, Sendable {
         backgroundImageFilename: String? = nil,
         backgroundOpacity: Double = 0.96,
         gridStyle: CanvasGridStyle = .dots,
+        gridCellSize: Double = 160.0,
         viewport: CanvasViewport = .identity,
         items: [BoardItem] = [],
         connections: [BoardConnection] = [],
@@ -270,10 +325,107 @@ public struct BoardProject: Codable, Identifiable, Equatable, Sendable {
         self.backgroundImageFilename = backgroundImageFilename
         self.backgroundOpacity = min(max(backgroundOpacity, 0.0), 1.0)
         self.gridStyle = gridStyle
+        self.gridCellSize = max(32.0, gridCellSize)
         self.viewport = viewport
         self.items = items
         self.connections = connections
         self.strokes = strokes
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, createdAt, updatedAt, backgroundMode, backgroundColorHex
+        case backgroundImageFilename, backgroundOpacity, gridStyle, gridCellSize
+        case viewport, items, connections, strokes
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? "Untitled Board"
+        createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
+        updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? Date()
+        backgroundMode = try c.decodeIfPresent(BackgroundMode.self, forKey: .backgroundMode) ?? .color
+        backgroundColorHex = try c.decodeIfPresent(String.self, forKey: .backgroundColorHex) ?? "#141720"
+        backgroundImageFilename = try c.decodeIfPresent(String.self, forKey: .backgroundImageFilename)
+        backgroundOpacity = try c.decodeIfPresent(Double.self, forKey: .backgroundOpacity) ?? 0.96
+        gridStyle = try c.decodeIfPresent(CanvasGridStyle.self, forKey: .gridStyle) ?? .dots
+        gridCellSize = max(32.0, try c.decodeIfPresent(Double.self, forKey: .gridCellSize) ?? 160.0)
+        viewport = try c.decodeIfPresent(CanvasViewport.self, forKey: .viewport) ?? .identity
+        items = try c.decodeIfPresent([BoardItem].self, forKey: .items) ?? []
+        connections = try c.decodeIfPresent([BoardConnection].self, forKey: .connections) ?? []
+        strokes = try c.decodeIfPresent([InkStroke].self, forKey: .strokes) ?? []
+    }
+}
+
+/// Human- and LLM-friendly spreadsheet-style spatial coordinates for items on the infinite canvas
+/// (e.g. cell "C4", col 2, row 3, span "2x1").
+public struct GridCoordinateMetadata: Codable, Equatable, Sendable {
+    public let cell: String
+    public let col: Int
+    public let row: Int
+    public let colSpan: Int
+    public let rowSpan: Int
+    public let cellSize: Double
+
+    public var spanLabel: String { "\(colSpan)x\(rowSpan)" }
+
+    public static func from(rect: CGRect, cellSize: Double = 160.0) -> GridCoordinateMetadata {
+        let size = max(32.0, cellSize)
+        let col = Int(floor(Double(rect.minX) / size))
+        let row = Int(floor(Double(rect.minY) / size))
+        let colSpan = max(1, Int(ceil(Double(rect.width) / size)))
+        let rowSpan = max(1, Int(ceil(Double(rect.height) / size)))
+        let cell = "\(columnLabel(for: col))\(row + 1)"
+        return GridCoordinateMetadata(cell: cell, col: col, row: row, colSpan: colSpan, rowSpan: rowSpan, cellSize: size)
+    }
+
+    public static func columnLabel(for index: Int) -> String {
+        if index < 0 {
+            return "-\(columnLabel(for: -index - 1))"
+        }
+        var n = index
+        var letters = ""
+        repeat {
+            let rem = n % 26
+            letters = String(UnicodeScalar(65 + rem)!) + letters
+            n = (n / 26) - 1
+        } while n >= 0
+        return letters
+    }
+
+    /// Parses a grid cell label such as "A1", "C4", "AA2", or "-B3" into world coordinates.
+    public static func parseCell(_ raw: String, cellSize: Double = 160.0) -> CGPoint? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        guard !trimmed.isEmpty else { return nil }
+        let size = max(32.0, cellSize)
+
+        var negativeCol = false
+        var s = trimmed
+        if s.hasPrefix("-") {
+            negativeCol = true
+            s.removeFirst()
+        }
+
+        var letters = ""
+        var digits = ""
+        for ch in s {
+            if ("A"..."Z").contains(ch) && digits.isEmpty {
+                letters.append(ch)
+            } else if ("0"..."9").contains(ch) || (ch == "-" && digits.isEmpty) {
+                digits.append(ch)
+            } else {
+                return nil
+            }
+        }
+        guard !letters.isEmpty, let row1Based = Int(digits) else { return nil }
+
+        var colValue = 0
+        for scalar in letters.unicodeScalars {
+            colValue = colValue * 26 + Int(scalar.value - 64)
+        }
+        let col = negativeCol ? -colValue : (colValue - 1)
+        let row = row1Based - 1
+        return CGPoint(x: Double(col) * size, y: Double(row) * size)
     }
 }
 

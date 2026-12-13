@@ -4,9 +4,11 @@ import Foundation
 /// Allows AI agents and LLMs to inspect, populate, connect, and organize Axolotl boards live.
 public final class AxolotlMCPServer: @unchecked Sendable {
     private let store: ProjectStore
+    private let pluginManager: PluginManager
 
-    public init(store: ProjectStore = ProjectStore()) {
+    public init(store: ProjectStore = ProjectStore(), pluginManager: PluginManager = PluginManager()) {
         self.store = store
+        self.pluginManager = pluginManager
     }
 
     /// Runs the blocking newline-delimited JSON-RPC 2.0 loop on stdin/stdout.
@@ -96,13 +98,29 @@ public final class AxolotlMCPServer: @unchecked Sendable {
                 return ("Project not found.", true)
             }
             let items = project.items.map { item -> [String: Any] in
-                [
+                let grid = item.gridMetadata(cellSize: project.gridCellSize)
+                return [
                     "id": item.id,
                     "kind": item.kind.rawValue,
                     "x": item.x,
                     "y": item.y,
                     "width": item.width,
                     "height": item.height,
+                    "rotationDegrees": item.rotationDegrees,
+                    "zIndex": item.zIndex,
+                    "isHidden": item.isHidden,
+                    "isLocked": item.isLocked,
+                    "groupID": item.groupID ?? "",
+                    "groupName": item.groupName ?? "",
+                    "grid": [
+                        "cell": grid.cell,
+                        "col": grid.col,
+                        "row": grid.row,
+                        "colSpan": grid.colSpan,
+                        "rowSpan": grid.rowSpan,
+                        "span": grid.spanLabel,
+                        "cellSize": grid.cellSize
+                    ],
                     "title": item.title,
                     "textContent": item.textContent,
                     "urlString": item.urlString ?? "",
@@ -118,7 +136,13 @@ public final class AxolotlMCPServer: @unchecked Sendable {
                     "colorHex": c.colorHex
                 ]
             }
-            return (encodeJSON(["id": project.id, "name": project.name, "items": items, "connections": conns]), false)
+            return (encodeJSON([
+                "id": project.id,
+                "name": project.name,
+                "gridCellSize": project.gridCellSize,
+                "items": items,
+                "connections": conns
+            ]), false)
 
         case "add_item":
             guard var project = resolveProject(args: args) else {
@@ -128,10 +152,16 @@ public final class AxolotlMCPServer: @unchecked Sendable {
             guard let kind = BoardItemKind(rawValue: kindRaw) else {
                 return ("Unsupported item kind: \(kindRaw)", true)
             }
-            let x = (args["x"] as? Double) ?? 100
-            let y = (args["y"] as? Double) ?? 100
+            var x = (args["x"] as? Double) ?? 100
+            var y = (args["y"] as? Double) ?? 100
+            if let cellStr = args["gridCell"] as? String,
+               let cellPt = GridCoordinateMetadata.parseCell(cellStr, cellSize: project.gridCellSize) {
+                x = Double(cellPt.x)
+                y = Double(cellPt.y)
+            }
             let width = (args["width"] as? Double) ?? (kind == .frame ? 420 : 280)
             let height = (args["height"] as? Double) ?? (kind == .frame ? 300 : 150)
+            let rotation = (args["rotationDegrees"] as? Double) ?? 0
             let title = (args["title"] as? String) ?? ""
             let text = (args["textContent"] as? String) ?? ""
             let color = (args["colorHex"] as? String) ?? "#F48FB1"
@@ -140,15 +170,17 @@ public final class AxolotlMCPServer: @unchecked Sendable {
             let embed = (args["isWebEmbedActive"] as? Bool) ?? false
             let shapeRaw = (args["shapeKind"] as? String) ?? "roundedRect"
             let shape = ShapeKind(rawValue: shapeRaw) ?? .roundedRect
+            let groupID = args["groupID"] as? String
+            let groupName = args["groupName"] as? String
 
             var mediaFile: String?
             if let filePath = args["filePath"] as? String, FileManager.default.fileExists(atPath: filePath) {
                 mediaFile = try? store.importAsset(from: URL(fileURLWithPath: filePath), intoProjectID: project.id)
             }
 
-            let z = kind == .frame
+            let z = (args["zIndex"] as? Int) ?? (kind == .frame
                 ? (project.items.map(\.zIndex).min() ?? 0) - 1
-                : (project.items.map(\.zIndex).max() ?? 0) + 1
+                : (project.items.map(\.zIndex).max() ?? 0) + 1)
 
             let item = BoardItem(
                 kind: kind,
@@ -156,6 +188,7 @@ public final class AxolotlMCPServer: @unchecked Sendable {
                 y: y,
                 width: width,
                 height: height,
+                rotationDegrees: rotation,
                 zIndex: z,
                 colorHex: kind == .frame ? color : (kind == .code ? "#171B26" : "#1C212E"),
                 strokeColorHex: color,
@@ -165,11 +198,14 @@ public final class AxolotlMCPServer: @unchecked Sendable {
                 shapeKind: shape,
                 mediaAssetFilename: mediaFile,
                 urlString: urlStr,
-                isWebEmbedActive: embed
+                isWebEmbedActive: embed,
+                groupID: groupID,
+                groupName: groupName
             )
             project.items.append(item)
             store.saveProject(project, notifyExternal: true)
-            return (encodeJSON(["itemID": item.id, "projectID": project.id]), false)
+            let grid = item.gridMetadata(cellSize: project.gridCellSize)
+            return (encodeJSON(["itemID": item.id, "projectID": project.id, "gridCell": grid.cell]), false)
 
         case "update_item":
             guard var project = resolveProject(args: args),
@@ -177,16 +213,27 @@ public final class AxolotlMCPServer: @unchecked Sendable {
                   let idx = project.items.firstIndex(where: { $0.id == itemID }) else {
                 return ("Project or item not found.", true)
             }
+            if let cellStr = args["gridCell"] as? String,
+               let cellPt = GridCoordinateMetadata.parseCell(cellStr, cellSize: project.gridCellSize) {
+                project.items[idx].x = Double(cellPt.x)
+                project.items[idx].y = Double(cellPt.y)
+            }
             if let x = args["x"] as? Double { project.items[idx].x = x }
             if let y = args["y"] as? Double { project.items[idx].y = y }
             if let w = args["width"] as? Double { project.items[idx].width = max(40, w) }
             if let h = args["height"] as? Double { project.items[idx].height = max(32, h) }
+            if let rot = args["rotationDegrees"] as? Double { project.items[idx].rotationDegrees = BoardLayoutEngine.normalizeAngle(rot) }
+            if let z = args["zIndex"] as? Int { project.items[idx].zIndex = z }
+            if let hidden = args["isHidden"] as? Bool { project.items[idx].isHidden = hidden }
+            if let gid = args["groupID"] as? String { project.items[idx].groupID = gid.isEmpty ? nil : gid }
+            if let gname = args["groupName"] as? String { project.items[idx].groupName = gname.isEmpty ? nil : gname }
             if let t = args["title"] as? String { project.items[idx].title = t }
             if let body = args["textContent"] as? String { project.items[idx].textContent = body }
             if let hex = args["colorHex"] as? String { project.items[idx].strokeColorHex = hex }
             if let embed = args["isWebEmbedActive"] as? Bool { project.items[idx].isWebEmbedActive = embed }
             store.saveProject(project, notifyExternal: true)
-            return (encodeJSON(["updated": itemID]), false)
+            let grid = project.items[idx].gridMetadata(cellSize: project.gridCellSize)
+            return (encodeJSON(["updated": itemID, "gridCell": grid.cell]), false)
 
         case "delete_item":
             guard var project = resolveProject(args: args),
@@ -225,6 +272,90 @@ public final class AxolotlMCPServer: @unchecked Sendable {
             project.strokes.removeAll()
             store.saveProject(project, notifyExternal: true)
             return (encodeJSON(["cleared": project.id]), false)
+
+        case "arrange_items":
+            guard var project = resolveProject(args: args) else {
+                return ("Project not found.", true)
+            }
+            let modeRaw = (args["mode"] as? String) ?? "packOptimal"
+            guard let mode = BoardArrangement(rawValue: modeRaw) else {
+                return ("Invalid arrange mode: \(modeRaw)", true)
+            }
+            let targetIDs = (args["itemIDs"] as? [String]).map { Set($0) }
+            let targets = project.items.filter { item in
+                guard !item.isLocked && !item.isHidden else { return false }
+                return targetIDs?.contains(item.id) ?? true
+            }
+            let updates = BoardLayoutEngine.arrange(targets, mode: mode)
+            for idx in project.items.indices {
+                if let rect = updates[project.items[idx].id] {
+                    project.items[idx].frame = rect
+                }
+            }
+            store.saveProject(project, notifyExternal: true)
+            return (encodeJSON(["arranged": updates.count, "mode": modeRaw]), false)
+
+        case "list_plugins":
+            let list = pluginManager.discoverPlugins().map { p -> [String: Any] in
+                [
+                    "id": p.id,
+                    "name": p.manifest.name,
+                    "version": p.manifest.version,
+                    "description": p.manifest.description,
+                    "commands": p.manifest.commands.map { ["id": $0.id, "title": $0.title, "kind": $0.kind.rawValue] }
+                ]
+            }
+            return (encodeJSON(["plugins": list, "directory": pluginManager.pluginsDirectory.path]), false)
+
+        case "run_plugin":
+            guard var project = resolveProject(args: args),
+                  let pluginID = args["pluginID"] as? String,
+                  let commandID = args["commandID"] as? String else {
+                return ("Project, pluginID, or commandID missing.", true)
+            }
+            guard let plugin = pluginManager.discoverPlugins().first(where: { $0.id == pluginID }),
+                  let cmd = plugin.manifest.commands.first(where: { $0.id == commandID }) else {
+                return ("Plugin or command not found.", true)
+            }
+            let selIDs = Set((args["selectedItemIDs"] as? [String]) ?? [])
+            let outcome = pluginManager.execute(plugin: plugin, command: cmd, project: project, selectedItemIDs: selIDs)
+            if let patch = outcome.patch {
+                for spec in patch.addItems ?? [] {
+                    let kind = spec.kind ?? .markdown
+                    var x = spec.x ?? 120
+                    var y = spec.y ?? 120
+                    if let cell = spec.gridCell, let pt = GridCoordinateMetadata.parseCell(cell, cellSize: project.gridCellSize) {
+                        x = Double(pt.x)
+                        y = Double(pt.y)
+                    }
+                    let color = spec.colorHex ?? "#F48FB1"
+                    let z = (project.items.map(\.zIndex).max() ?? 0) + 1
+                    project.items.append(BoardItem(
+                        kind: kind,
+                        x: x,
+                        y: y,
+                        width: spec.width ?? 280,
+                        height: spec.height ?? 160,
+                        zIndex: z,
+                        colorHex: kind == .frame ? color : "#1C212E",
+                        strokeColorHex: color,
+                        title: spec.title ?? "",
+                        textContent: spec.textContent ?? "",
+                        codeLanguage: spec.codeLanguage ?? "swift",
+                        urlString: spec.urlString
+                    ))
+                }
+                for spec in patch.addConnections ?? [] {
+                    project.connections.append(BoardConnection(
+                        fromItemID: spec.fromItemID,
+                        toItemID: spec.toItemID,
+                        colorHex: spec.colorHex ?? "#F48FB1",
+                        label: spec.label ?? ""
+                    ))
+                }
+                store.saveProject(project, notifyExternal: true)
+            }
+            return (encodeJSON(["success": outcome.success, "message": outcome.message]), !outcome.success)
 
         default:
             return ("Unknown tool: \(name)", true)
@@ -293,8 +424,13 @@ public final class AxolotlMCPServer: @unchecked Sendable {
                         "kind": ["type": "string", "enum": ["markdown", "code", "webLink", "shape", "frame", "image", "gif", "video", "model3D"]],
                         "x": ["type": "number"],
                         "y": ["type": "number"],
+                        "gridCell": ["type": "string", "description": "Optional spreadsheet-style cell coordinate such as A1, C4, or D2"],
                         "width": ["type": "number"],
                         "height": ["type": "number"],
+                        "rotationDegrees": ["type": "number"],
+                        "zIndex": ["type": "integer"],
+                        "groupID": ["type": "string"],
+                        "groupName": ["type": "string"],
                         "title": ["type": "string"],
                         "textContent": ["type": "string"],
                         "codeLanguage": ["type": "string"],
@@ -317,8 +453,13 @@ public final class AxolotlMCPServer: @unchecked Sendable {
                         "itemID": ["type": "string"],
                         "x": ["type": "number"],
                         "y": ["type": "number"],
+                        "gridCell": ["type": "string", "description": "Optional spreadsheet-style cell coordinate such as A1, C4, or D2"],
                         "width": ["type": "number"],
                         "height": ["type": "number"],
+                        "rotationDegrees": ["type": "number"],
+                        "zIndex": ["type": "integer"],
+                        "groupID": ["type": "string"],
+                        "groupName": ["type": "string"],
                         "title": ["type": "string"],
                         "textContent": ["type": "string"],
                         "colorHex": ["type": "string"],
@@ -361,6 +502,38 @@ public final class AxolotlMCPServer: @unchecked Sendable {
                 "inputSchema": [
                     "type": "object",
                     "properties": ["projectID": ["type": "string"]]
+                ]
+            ],
+            [
+                "name": "arrange_items",
+                "description": "Arrange items on an Axolotl board using PureRef-style layouts (packOptimal, grid, horizontal, vertical, byName, byOrder).",
+                "inputSchema": [
+                    "type": "object",
+                    "properties": [
+                        "projectID": ["type": "string"],
+                        "mode": ["type": "string", "enum": ["packOptimal", "grid", "horizontal", "vertical", "byName", "byOrder"]],
+                        "itemIDs": ["type": "array", "items": ["type": "string"]]
+                    ],
+                    "required": ["mode"]
+                ]
+            ],
+            [
+                "name": "list_plugins",
+                "description": "List installed Axolotl plugins and their executable commands.",
+                "inputSchema": ["type": "object", "properties": [:]]
+            ],
+            [
+                "name": "run_plugin",
+                "description": "Execute a command from an installed Axolotl plugin on a board.",
+                "inputSchema": [
+                    "type": "object",
+                    "properties": [
+                        "projectID": ["type": "string"],
+                        "pluginID": ["type": "string"],
+                        "commandID": ["type": "string"],
+                        "selectedItemIDs": ["type": "array", "items": ["type": "string"]]
+                    ],
+                    "required": ["pluginID", "commandID"]
                 ]
             ]
         ]

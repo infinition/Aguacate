@@ -1,0 +1,405 @@
+import CoreGraphics
+import Foundation
+
+public enum BoardAlignment: String, Sendable {
+    case left
+    case centerH
+    case right
+    case top
+    case centerV
+    case bottom
+}
+
+public enum BoardDistribution: String, Sendable {
+    case horizontal
+    case vertical
+}
+
+public enum BoardArrangement: String, Sendable {
+    case packOptimal
+    case horizontal
+    case vertical
+    case grid
+    case byName
+    case byOrder
+}
+
+public enum BoardNormalization: String, Sendable {
+    case sameWidth
+    case sameHeight
+    case sameArea
+}
+
+/// PureRef-inspired alignment, distribution, shelf/optimal packing, normalization,
+/// and oriented bounding geometry for rotated board items.
+public enum BoardLayoutEngine {
+    public static func normalizeAngle(_ degrees: Double) -> Double {
+        var a = degrees.truncatingRemainder(dividingBy: 360.0)
+        if a > 180.0 { a -= 360.0 }
+        if a <= -180.0 { a += 360.0 }
+        if abs(a) < 0.0001 { return 0 }
+        return a
+    }
+
+    public static func rotatePoint(_ point: CGPoint, around center: CGPoint, degrees: Double) -> CGPoint {
+        guard abs(degrees) > 0.0001 else { return point }
+        let rad = degrees * .pi / 180.0
+        let c = cos(rad)
+        let s = sin(rad)
+        let dx = Double(point.x - center.x)
+        let dy = Double(point.y - center.y)
+        return CGPoint(
+            x: Double(center.x) + dx * c - dy * s,
+            y: Double(center.y) + dx * s + dy * c
+        )
+    }
+
+    /// Transforms a world point into an item's local centered coordinate space (`[-w/2..w/2, -h/2..h/2]`).
+    public static func worldToItemLocal(_ worldPoint: CGPoint, item: BoardItem) -> CGPoint {
+        let center = CGPoint(x: item.x + item.width / 2.0, y: item.y + item.height / 2.0)
+        let unrotated = rotatePoint(worldPoint, around: center, degrees: -item.rotationDegrees)
+        return CGPoint(x: unrotated.x - center.x, y: unrotated.y - center.y)
+    }
+
+    /// Transforms a point in an item's local centered space back into world coordinates.
+    public static func itemLocalToWorld(_ localPoint: CGPoint, item: BoardItem) -> CGPoint {
+        let center = CGPoint(x: item.x + item.width / 2.0, y: item.y + item.height / 2.0)
+        let shifted = CGPoint(x: center.x + localPoint.x, y: center.y + localPoint.y)
+        return rotatePoint(shifted, around: center, degrees: item.rotationDegrees)
+    }
+
+    public static func contains(worldPoint: CGPoint, in item: BoardItem) -> Bool {
+        let local = worldToItemLocal(worldPoint, item: item)
+        return abs(Double(local.x)) <= item.width / 2.0 && abs(Double(local.y)) <= item.height / 2.0
+    }
+
+    /// Axis-aligned bounding box in world coordinates accounting for item rotation.
+    public static func worldAABB(of item: BoardItem) -> CGRect {
+        guard abs(item.rotationDegrees) > 0.0001 else { return item.frame }
+        let hw = item.width / 2.0
+        let hh = item.height / 2.0
+        let corners = [
+            itemLocalToWorld(CGPoint(x: -hw, y: -hh), item: item),
+            itemLocalToWorld(CGPoint(x: hw, y: -hh), item: item),
+            itemLocalToWorld(CGPoint(x: hw, y: hh), item: item),
+            itemLocalToWorld(CGPoint(x: -hw, y: hh), item: item)
+        ]
+        let minX = corners.map(\.x).min() ?? CGFloat(item.x)
+        let maxX = corners.map(\.x).max() ?? CGFloat(item.x + item.width)
+        let minY = corners.map(\.y).min() ?? CGFloat(item.y)
+        let maxY = corners.map(\.y).max() ?? CGFloat(item.y + item.height)
+        return CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
+    }
+
+    public static func strokeBounds(_ stroke: InkStroke) -> CGRect? {
+        guard let first = stroke.points.first else { return nil }
+        var minX = first.x
+        var maxX = first.x
+        var minY = first.y
+        var maxY = first.y
+        for p in stroke.points {
+            minX = min(minX, p.x)
+            maxX = max(maxX, p.x)
+            minY = min(minY, p.y)
+            maxY = max(maxY, p.y)
+        }
+        let pad = max(4.0, stroke.baseWidth)
+        return CGRect(x: minX - pad, y: minY - pad, width: max(1, maxX - minX) + pad * 2, height: max(1, maxY - minY) + pad * 2)
+    }
+
+    public static func segmentIntersectsRect(_ a: CGPoint, _ b: CGPoint, rect: CGRect) -> Bool {
+        if rect.contains(a) || rect.contains(b) { return true }
+        let segBounds = CGRect(
+            x: min(a.x, b.x),
+            y: min(a.y, b.y),
+            width: max(0.5, abs(b.x - a.x)),
+            height: max(0.5, abs(b.y - a.y))
+        )
+        guard segBounds.intersects(rect) else { return false }
+
+        let tl = CGPoint(x: rect.minX, y: rect.minY)
+        let tr = CGPoint(x: rect.maxX, y: rect.minY)
+        let br = CGPoint(x: rect.maxX, y: rect.maxY)
+        let bl = CGPoint(x: rect.minX, y: rect.maxY)
+        return segmentsIntersect(a, b, tl, tr)
+            || segmentsIntersect(a, b, tr, br)
+            || segmentsIntersect(a, b, br, bl)
+            || segmentsIntersect(a, b, bl, tl)
+    }
+
+    private static func segmentsIntersect(_ p1: CGPoint, _ p2: CGPoint, _ p3: CGPoint, _ p4: CGPoint) -> Bool {
+        func ccw(_ a: CGPoint, _ b: CGPoint, _ c: CGPoint) -> Double {
+            Double((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x))
+        }
+        let d1 = ccw(p3, p4, p1)
+        let d2 = ccw(p3, p4, p2)
+        let d3 = ccw(p1, p2, p3)
+        let d4 = ccw(p1, p2, p4)
+        return ((d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0))
+            && ((d3 > 0 && d4 < 0) || (d3 < 0 && d4 > 0))
+    }
+
+    // MARK: - Align
+
+    public static func align(_ items: [BoardItem], alignment: BoardAlignment) -> [String: CGRect] {
+        guard items.count >= 2 else { return [:] }
+        let boxes = Dictionary(uniqueKeysWithValues: items.map { ($0.id, worldAABB(of: $0)) })
+        guard let minX = boxes.values.map(\.minX).min(),
+              let maxX = boxes.values.map(\.maxX).max(),
+              let minY = boxes.values.map(\.minY).min(),
+              let maxY = boxes.values.map(\.maxY).max() else {
+            return [:]
+        }
+        let centerX = (minX + maxX) / 2.0
+        let centerY = (minY + maxY) / 2.0
+
+        var result: [String: CGRect] = [:]
+        for item in items {
+            guard let box = boxes[item.id] else { continue }
+            var dx: CGFloat = 0
+            var dy: CGFloat = 0
+            switch alignment {
+            case .left: dx = minX - box.minX
+            case .centerH: dx = centerX - box.midX
+            case .right: dx = maxX - box.maxX
+            case .top: dy = minY - box.minY
+            case .centerV: dy = centerY - box.midY
+            case .bottom: dy = maxY - box.maxY
+            }
+            result[item.id] = item.frame.offsetBy(dx: dx, dy: dy)
+        }
+        return result
+    }
+
+    // MARK: - Distribute
+
+    public static func distribute(_ items: [BoardItem], axis: BoardDistribution) -> [String: CGRect] {
+        guard items.count >= 3 else { return [:] }
+        let boxes = Dictionary(uniqueKeysWithValues: items.map { ($0.id, worldAABB(of: $0)) })
+
+        switch axis {
+        case .horizontal:
+            let sorted = items.sorted { (boxes[$0.id]?.midX ?? 0) < (boxes[$1.id]?.midX ?? 0) }
+            guard let firstBox = boxes[sorted.first!.id], let lastBox = boxes[sorted.last!.id] else { return [:] }
+            let totalWidth = sorted.reduce(CGFloat(0)) { $0 + (boxes[$1.id]?.width ?? 0) }
+            let span = lastBox.maxX - firstBox.minX
+            let gap = (span - totalWidth) / CGFloat(sorted.count - 1)
+            var cursor = firstBox.minX
+            var result: [String: CGRect] = [:]
+            for item in sorted {
+                let box = boxes[item.id] ?? item.frame
+                let dx = cursor - box.minX
+                result[item.id] = item.frame.offsetBy(dx: dx, dy: 0)
+                cursor += box.width + gap
+            }
+            return result
+
+        case .vertical:
+            let sorted = items.sorted { (boxes[$0.id]?.midY ?? 0) < (boxes[$1.id]?.midY ?? 0) }
+            guard let firstBox = boxes[sorted.first!.id], let lastBox = boxes[sorted.last!.id] else { return [:] }
+            let totalHeight = sorted.reduce(CGFloat(0)) { $0 + (boxes[$1.id]?.height ?? 0) }
+            let span = lastBox.maxY - firstBox.minY
+            let gap = (span - totalHeight) / CGFloat(sorted.count - 1)
+            var cursor = firstBox.minY
+            var result: [String: CGRect] = [:]
+            for item in sorted {
+                let box = boxes[item.id] ?? item.frame
+                let dy = cursor - box.minY
+                result[item.id] = item.frame.offsetBy(dx: 0, dy: dy)
+                cursor += box.height + gap
+            }
+            return result
+        }
+    }
+
+    // MARK: - Arrange (PureRef-Style Pack Optimal, Row, Column, Grid, By Name, By Order)
+
+    public static func arrange(_ items: [BoardItem], mode: BoardArrangement, spacing: CGFloat = 18) -> [String: CGRect] {
+        guard items.count >= 2 else { return [:] }
+        let boxes = Dictionary(uniqueKeysWithValues: items.map { ($0.id, worldAABB(of: $0)) })
+        let anchorX = boxes.values.map(\.minX).min() ?? 0
+        let anchorY = boxes.values.map(\.minY).min() ?? 0
+
+        switch mode {
+        case .horizontal:
+            let sorted = items.sorted { (boxes[$0.id]?.minX ?? 0) < (boxes[$1.id]?.minX ?? 0) }
+            let avgMidY = boxes.values.map(\.midY).reduce(0, +) / CGFloat(boxes.count)
+            var cursorX = anchorX
+            var result: [String: CGRect] = [:]
+            for item in sorted {
+                let box = boxes[item.id] ?? item.frame
+                let dx = cursorX - box.minX
+                let dy = avgMidY - box.midY
+                result[item.id] = item.frame.offsetBy(dx: dx, dy: dy)
+                cursorX += box.width + spacing
+            }
+            return result
+
+        case .vertical:
+            let sorted = items.sorted { (boxes[$0.id]?.minY ?? 0) < (boxes[$1.id]?.minY ?? 0) }
+            let avgMidX = boxes.values.map(\.midX).reduce(0, +) / CGFloat(boxes.count)
+            var cursorY = anchorY
+            var result: [String: CGRect] = [:]
+            for item in sorted {
+                let box = boxes[item.id] ?? item.frame
+                let dx = avgMidX - box.midX
+                let dy = cursorY - box.minY
+                result[item.id] = item.frame.offsetBy(dx: dx, dy: dy)
+                cursorY += box.height + spacing
+            }
+            return result
+
+        case .grid:
+            let sorted = items.sorted {
+                let a = boxes[$0.id] ?? $0.frame
+                let b = boxes[$1.id] ?? $1.frame
+                if abs(a.minY - b.minY) > 60 { return a.minY < b.minY }
+                return a.minX < b.minX
+            }
+            return layoutGrid(sorted, boxes: boxes, anchor: CGPoint(x: anchorX, y: anchorY), spacing: spacing)
+
+        case .byName:
+            let sorted = items.sorted {
+                let lhs = $0.title.isEmpty ? ($0.mediaAssetFilename ?? $0.id) : $0.title
+                let rhs = $1.title.isEmpty ? ($1.mediaAssetFilename ?? $1.id) : $1.title
+                return lhs.localizedCaseInsensitiveCompare(rhs) == .orderedAscending
+            }
+            return layoutGrid(sorted, boxes: boxes, anchor: CGPoint(x: anchorX, y: anchorY), spacing: spacing)
+
+        case .byOrder:
+            let sorted = items.sorted { $0.zIndex < $1.zIndex }
+            return layoutGrid(sorted, boxes: boxes, anchor: CGPoint(x: anchorX, y: anchorY), spacing: spacing)
+
+        case .packOptimal:
+            return packOptimalShelf(items, boxes: boxes, anchor: CGPoint(x: anchorX, y: anchorY), spacing: spacing)
+        }
+    }
+
+    private static func layoutGrid(
+        _ sorted: [BoardItem],
+        boxes: [String: CGRect],
+        anchor: CGPoint,
+        spacing: CGFloat
+    ) -> [String: CGRect] {
+        let cols = max(1, Int(ceil(sqrt(Double(sorted.count)))))
+        let rows = Int(ceil(Double(sorted.count) / Double(cols)))
+
+        var colWidths = Array(repeating: CGFloat(0), count: cols)
+        var rowHeights = Array(repeating: CGFloat(0), count: rows)
+
+        for (index, item) in sorted.enumerated() {
+            let r = index / cols
+            let c = index % cols
+            let box = boxes[item.id] ?? item.frame
+            colWidths[c] = max(colWidths[c], box.width)
+            rowHeights[r] = max(rowHeights[r], box.height)
+        }
+
+        var result: [String: CGRect] = [:]
+        var y = anchor.y
+        for r in 0..<rows {
+            var x = anchor.x
+            for c in 0..<cols {
+                let idx = r * cols + c
+                guard idx < sorted.count else { break }
+                let item = sorted[idx]
+                let box = boxes[item.id] ?? item.frame
+                let targetX = x + (colWidths[c] - box.width) / 2.0
+                let targetY = y + (rowHeights[r] - box.height) / 2.0
+                result[item.id] = item.frame.offsetBy(dx: targetX - box.minX, dy: targetY - box.minY)
+                x += colWidths[c] + spacing
+            }
+            y += rowHeights[r] + spacing
+        }
+        return result
+    }
+
+    /// PureRef-style optimal shelf packing: sorts by descending height and packs into tight rows
+    /// targeting a balanced ~4:3 overall bounding ratio.
+    private static func packOptimalShelf(
+        _ items: [BoardItem],
+        boxes: [String: CGRect],
+        anchor: CGPoint,
+        spacing: CGFloat
+    ) -> [String: CGRect] {
+        let sorted = items.sorted {
+            let a = boxes[$0.id] ?? $0.frame
+            let b = boxes[$1.id] ?? $1.frame
+            if abs(a.height - b.height) > 2 { return a.height > b.height }
+            return a.width > b.width
+        }
+
+        let totalArea = sorted.reduce(CGFloat(0)) { acc, item in
+            let b = boxes[item.id] ?? item.frame
+            return acc + (b.width + spacing) * (b.height + spacing)
+        }
+        let maxSingleWidth = sorted.map { (boxes[$0.id] ?? $0.frame).width }.max() ?? 200
+        let targetRowWidth = max(maxSingleWidth, sqrt(totalArea * 1.35))
+
+        var result: [String: CGRect] = [:]
+        var cursorX = anchor.x
+        var cursorY = anchor.y
+        var rowHeight: CGFloat = 0
+
+        for item in sorted {
+            let box = boxes[item.id] ?? item.frame
+            if cursorX > anchor.x && (cursorX - anchor.x + box.width) > targetRowWidth {
+                cursorX = anchor.x
+                cursorY += rowHeight + spacing
+                rowHeight = 0
+            }
+            let dx = cursorX - box.minX
+            let dy = cursorY - box.minY
+            result[item.id] = item.frame.offsetBy(dx: dx, dy: dy)
+            cursorX += box.width + spacing
+            rowHeight = max(rowHeight, box.height)
+        }
+        return result
+    }
+
+    // MARK: - Normalize (PureRef-Style Same Width / Same Height / Same Area)
+
+    public static func normalize(_ items: [BoardItem], mode: BoardNormalization) -> [String: CGRect] {
+        guard items.count >= 2 else { return [:] }
+        var result: [String: CGRect] = [:]
+
+        switch mode {
+        case .sameWidth:
+            let avgW = items.map(\.width).reduce(0, +) / Double(items.count)
+            for item in items {
+                let ratio = item.height / max(item.width, 1)
+                let newW = max(60, avgW)
+                let newH = max(40, newW * ratio)
+                result[item.id] = centeredResize(item.frame, newWidth: newW, newHeight: newH)
+            }
+
+        case .sameHeight:
+            let avgH = items.map(\.height).reduce(0, +) / Double(items.count)
+            for item in items {
+                let ratio = item.width / max(item.height, 1)
+                let newH = max(48, avgH)
+                let newW = max(60, newH * ratio)
+                result[item.id] = centeredResize(item.frame, newWidth: newW, newHeight: newH)
+            }
+
+        case .sameArea:
+            let avgArea = items.map { $0.width * $0.height }.reduce(0, +) / Double(items.count)
+            for item in items {
+                let ratio = item.width / max(item.height, 1)
+                let newH = max(48, sqrt(avgArea / max(ratio, 0.1)))
+                let newW = max(60, newH * ratio)
+                result[item.id] = centeredResize(item.frame, newWidth: newW, newHeight: newH)
+            }
+        }
+        return result
+    }
+
+    private static func centeredResize(_ rect: CGRect, newWidth: Double, newHeight: Double) -> CGRect {
+        CGRect(
+            x: Double(rect.midX) - newWidth / 2.0,
+            y: Double(rect.midY) - newHeight / 2.0,
+            width: newWidth,
+            height: newHeight
+        )
+    }
+}

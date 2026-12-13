@@ -8,8 +8,9 @@ import WebKit
 private let axolotlItemsPasteboardType = NSPasteboard.PasteboardType("com.infinition.axolotl.items")
 
 /// Native 120 Hz AppKit infinite canvas supporting pan/pinch-zoom, LOD images, hover GIF/Video/LivePhoto,
-/// interactive WKWebView embeds, Markdown, syntax-tinted Code blocks, connected diagram arrows,
-/// pressure-sensitive stylus strokes, drag & drop, and clipboard paste.
+/// interactive WKWebView embeds with native pageZoom, world-space vector text rendering,
+/// 8-point resize + rotation handles, Blender-style modal R/S/G transforms with numeric input,
+/// PureRef right-click arrange/align/normalize menu, pressure-sensitive stylus strokes, drag & drop, and clipboard paste.
 @MainActor
 public final class InfiniteCanvasView: NSView {
     public let controller: BoardController
@@ -17,24 +18,61 @@ public final class InfiniteCanvasView: NSView {
     private var trackingArea: NSTrackingArea?
     private var isSpaceHeld = false
 
-    // Interaction state
+    // MARK: - Interaction State
+
+    private enum HandleKind: Equatable {
+        case topLeft, topRight, bottomLeft, bottomRight
+        case top, bottom, left, right
+        case rotate
+    }
+
+    private struct SelectionSnapshot {
+        let projectBefore: BoardProject
+        let itemFrames: [String: CGRect]
+        let itemRotations: [String: Double]
+        let connPoints: [String: (start: CGPoint, end: CGPoint)]
+        let strokePoints: [String: [InkPoint]]
+    }
+
+    private enum ModalTransformKind {
+        case rotate
+        case scale
+        case grab
+    }
+
+    private enum AxisConstraint {
+        case none, x, y
+    }
+
+    private struct ModalTransformState {
+        let kind: ModalTransformKind
+        var axis: AxisConstraint
+        let pivotWorld: CGPoint
+        let startMouseWorld: CGPoint
+        let startAngleRad: Double
+        let startDistance: Double
+        var numericBuffer: String
+        var liveSummary: String
+        let snapshot: SelectionSnapshot
+    }
+
     private enum DragMode {
         case none
         case panning(startView: CGPoint, startViewport: CanvasViewport)
-        case movingItems(startWorld: CGPoint, initialFrames: [String: CGRect], didRecordUndo: Bool)
-        case resizingItem(id: String, corner: ResizeCorner, startWorld: CGPoint, initialFrame: CGRect, didRecordUndo: Bool)
+        case movingSelection(startWorld: CGPoint, snapshot: SelectionSnapshot, didRecordUndo: Bool)
+        case resizingItem(id: String, handle: HandleKind, startWorld: CGPoint, initialItem: BoardItem, didRecordUndo: Bool)
+        case rotatingItem(id: String, startAngleRad: Double, initialRotation: Double, didRecordUndo: Bool)
         case marquee(startWorld: CGPoint, currentWorld: CGPoint)
         case drawingArrow(fromItemID: String?, startWorld: CGPoint, currentWorld: CGPoint)
         case drawingInk(points: [InkPoint])
         case creatingBox(kind: BoardItemKind, startWorld: CGPoint, currentWorld: CGPoint)
     }
 
-    private enum ResizeCorner {
-        case topLeft, topRight, bottomLeft, bottomRight
-    }
-
     private var dragMode: DragMode = .none
+    private var modalTransform: ModalTransformState?
+    private var liveRotationBadge: (text: String, viewPoint: CGPoint)?
     private var lastMouseViewPoint: CGPoint = .zero
+    private var contextMenuWorldPoint: CGPoint = .zero
 
     // Hover media playback (strictly one active player at a time, zero idle CPU)
     private var hoveredItemID: String?
@@ -59,6 +97,23 @@ public final class InfiniteCanvasView: NSView {
     private var cachedWallpaperFilename: String?
     private var cachedWallpaperImage: NSImage?
 
+    // Cached attributed strings to avoid re-running regex/markdown parsing at 120 Hz
+    private var codeHighlightCache: [String: NSAttributedString] = [:]
+    private var markdownCache: [String: NSAttributedString] = [:]
+
+    private static let codeRegexes: [(NSRegularExpression, NSColor)] = {
+        let specs: [(String, NSColor)] = [
+            ("\\b(func|let|var|struct|class|enum|import|return|if|else|for|while|guard|await|async|try|public|private|const|function|export|def|from)\\b", NSColor(calibratedRed: 0.96, green: 0.56, blue: 0.70, alpha: 1.0)),
+            ("\"[^\"\\n]*\"", NSColor(calibratedRed: 0.58, green: 0.88, blue: 0.65, alpha: 1.0)),
+            ("//[^\\n]*", NSColor(calibratedRed: 0.50, green: 0.56, blue: 0.66, alpha: 1.0)),
+            ("\\b[0-9]+(\\.[0-9]+)?\\b", NSColor(calibratedRed: 0.99, green: 0.79, blue: 0.34, alpha: 1.0))
+        ]
+        return specs.compactMap { pattern, color in
+            guard let rx = try? NSRegularExpression(pattern: pattern) else { return nil }
+            return (rx, color)
+        }
+    }()
+
     public init(controller: BoardController) {
         self.controller = controller
         super.init(frame: .zero)
@@ -77,6 +132,7 @@ public final class InfiniteCanvasView: NSView {
 
         controller.onCanvasNeedsRedraw = { [weak self] in
             self?.syncWebViews()
+            self?.updateHoverPlayerFrame()
             self?.needsDisplay = true
         }
         controller.onRequestFitAll = { [weak self] in
@@ -138,8 +194,8 @@ public final class InfiniteCanvasView: NSView {
         let center = CGPoint(x: bounds.midX, y: bounds.midY)
         let worldCenter = CanvasMath.viewToWorld(center, viewport: controller.project.viewport)
         controller.project.viewport = CanvasViewport(
-            offsetX: Double(center.x) - Double(worldCenter.x),
-            offsetY: Double(center.y) - Double(worldCenter.y),
+            offsetX: Double(center.x - worldCenter.x),
+            offsetY: Double(center.y - worldCenter.y),
             zoom: 1.0
         )
         controller.scheduleSave()
@@ -149,62 +205,74 @@ public final class InfiniteCanvasView: NSView {
     }
 
     public func fitAllContent() {
-        let items = controller.project.items
-        guard !items.isEmpty else {
-            controller.project.viewport = CanvasViewport(offsetX: Double(bounds.midX), offsetY: Double(bounds.midY), zoom: 1.0)
-            needsDisplay = true
+        var unionRect: CGRect?
+        for item in controller.project.items {
+            let box = BoardLayoutEngine.worldAABB(of: item)
+            unionRect = unionRect?.union(box) ?? box
+        }
+        for conn in controller.project.connections {
+            let box = CGRect(
+                x: min(conn.startX, conn.endX),
+                y: min(conn.startY, conn.endY),
+                width: max(2, abs(conn.endX - conn.startX)),
+                height: max(2, abs(conn.endY - conn.startY))
+            )
+            unionRect = unionRect?.union(box) ?? box
+        }
+        for stroke in controller.project.strokes {
+            if let box = BoardLayoutEngine.strokeBounds(stroke) {
+                unionRect = unionRect?.union(box) ?? box
+            }
+        }
+        guard let box = unionRect else {
+            resetZoomTo100()
             return
         }
-        var unionRect = items[0].frame
-        for item in items.dropFirst() {
-            unionRect = unionRect.union(item.frame)
-        }
-        controller.project.viewport = CanvasMath.fitViewport(contentBounds: unionRect, viewSize: bounds.size, padding: 90)
+        controller.project.viewport = CanvasMath.fitViewport(contentBounds: box, viewSize: bounds.size)
         controller.scheduleSave()
         syncWebViews()
         updateHoverPlayerFrame()
         needsDisplay = true
     }
 
-    // MARK: - Trackpad Pinch & Scroll Gestures
+    // MARK: - Trackpad Pinch & Two-Finger Pan
 
     public override func magnify(with event: NSEvent) {
-        let loc = convert(event.locationInWindow, from: nil)
-        let factor = max(0.5, min(2.0, 1.0 + Double(event.magnification)))
-        zoomBy(factor: factor, aroundViewPoint: loc)
+        let anchor = convert(event.locationInWindow, from: nil)
+        let factor = max(0.5, 1.0 + Double(event.magnification))
+        controller.signalCanvasNavigation()
+        zoomBy(factor: factor, aroundViewPoint: anchor)
     }
 
     public override func scrollWheel(with event: NSEvent) {
-        let loc = convert(event.locationInWindow, from: nil)
-        // If hovering over an active WKWebView, let the web page scroll naturally unless Option/Cmd zoom is held.
-        if !event.modifierFlags.contains(.option), !event.modifierFlags.contains(.command) {
-            for wv in webViews.values where wv.frame.contains(loc) {
-                super.scrollWheel(with: event)
-                return
-            }
+        let anchor = convert(event.locationInWindow, from: nil)
+        controller.signalCanvasNavigation()
+        let isZoomGesture = event.modifierFlags.contains(.command)
+            || event.modifierFlags.contains(.option)
+            || (!event.hasPreciseScrollingDeltas && abs(event.scrollingDeltaY) > 0.01)
+
+        if isZoomGesture {
+            let delta = event.hasPreciseScrollingDeltas ? Double(event.scrollingDeltaY) * 0.008 : Double(event.scrollingDeltaY) * 0.08
+            let factor = exp(delta)
+            zoomBy(factor: factor, aroundViewPoint: anchor)
+            return
         }
 
-        if event.modifierFlags.contains(.command) || event.modifierFlags.contains(.option) {
-            let delta = Double(event.scrollingDeltaY)
-            let scale = event.hasPreciseScrollingDeltas ? 0.008 : 0.05
-            let factor = exp(delta * scale)
-            zoomBy(factor: factor, aroundViewPoint: loc)
-        } else {
-            let mult: Double = event.hasPreciseScrollingDeltas ? 1.0 : 12.0
-            controller.project.viewport.offsetX += Double(event.scrollingDeltaX) * mult
-            controller.project.viewport.offsetY += Double(event.scrollingDeltaY) * mult
+        controller.project.viewport.offsetX += Double(event.scrollingDeltaX)
+        controller.project.viewport.offsetY += Double(event.scrollingDeltaY)
+        syncWebViews()
+        updateHoverPlayerFrame()
+        needsDisplay = true
+        if event.phase == .ended || event.momentumPhase == .ended {
             controller.scheduleSave()
-            syncWebViews()
-            updateHoverPlayerFrame()
-            needsDisplay = true
         }
     }
 
-    // MARK: - Keyboard Shortcuts & Copy/Paste
+    // MARK: - Keyboard Shortcuts & Blender Modal Transform (R / S / G + Numeric Input)
 
     public override func keyDown(with event: NSEvent) {
         if inlineEditorContainer != nil {
-            if event.keyCode == 53 { // Escape
+            if event.keyCode == 53 {
                 commitInlineEditor()
                 return
             }
@@ -212,47 +280,117 @@ public final class InfiniteCanvasView: NSView {
             return
         }
 
-        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        // Handle active Blender-style modal transform first
+        if modalTransform != nil {
+            if handleModalTransformKeyDown(event) {
+                return
+            }
+        }
+
+        let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         let chars = event.charactersIgnoringModifiers?.lowercased() ?? ""
 
-        if event.keyCode == 49 { // Space -> temporary hand pan
+        // Tab toggles Reading / Zen mode (hides all floating UI)
+        if event.keyCode == 48 && mods.isEmpty {
+            controller.toggleReadingMode()
+            return
+        }
+
+        if event.keyCode == 49 && mods.isEmpty {
             isSpaceHeld = true
             NSCursor.openHand.set()
             return
         }
 
-        if event.keyCode == 51 || event.keyCode == 117 { // Backspace / Delete
+        if event.keyCode == 51 || event.keyCode == 117 {
             controller.deleteSelection()
             return
         }
 
-        if flags == .command {
-            switch chars {
-            case "c": copySelectionToPasteboard(); return
-            case "v": pasteFromPasteboard(); return
-            case "d": controller.duplicateSelection(); return
-            case "z": controller.undo(); return
-            case "0": fitAllContent(); return
-            case "1": resetZoomTo100(); return
-            case "=", "+": zoomBy(factor: 1.2); return
-            case "-": zoomBy(factor: 1.0 / 1.2); return
-            case "a":
-                controller.selectedItemIDs = Set(controller.project.items.map(\.id))
-                needsDisplay = true
+        if event.keyCode == 53 {
+            if controller.isReadingMode {
+                controller.setReadingMode(false)
                 return
-            default: break
             }
-        } else if flags == [.command, .shift], chars == "z" {
-            controller.redo()
+            controller.clearSelection()
+            controller.activeTool = .select
             return
-        } else if flags.isEmpty {
+        }
+
+        if mods.contains(.command) {
+            switch chars {
+            case "z":
+                if mods.contains(.shift) { controller.redo() } else { controller.undo() }
+                return
+            case "c":
+                copySelectionToPasteboard()
+                return
+            case "v":
+                pasteFromPasteboard()
+                return
+            case "d":
+                controller.duplicateSelection()
+                return
+            case "g":
+                if mods.contains(.shift) { controller.ungroupSelection() } else { controller.groupSelection() }
+                return
+            case "]":
+                if mods.contains(.shift) { controller.bringSelectionToFront() } else { controller.bringSelectionForward() }
+                return
+            case "[":
+                if mods.contains(.shift) { controller.sendSelectionToBack() } else { controller.sendSelectionBackward() }
+                return
+            case "l":
+                if mods.contains(.shift) {
+                    controller.isLayersPanelOpen.toggle()
+                    controller.onHUDVisibilityChanged?()
+                    return
+                }
+            case "a":
+                controller.selectAll()
+                return
+            case "0":
+                fitAllContent()
+                return
+            case "1":
+                resetZoomTo100()
+                return
+            case "=", "+":
+                zoomBy(factor: 1.2)
+                return
+            case "-":
+                zoomBy(factor: 1.0 / 1.2)
+                return
+            default:
+                break
+            }
+        }
+
+        if mods.isEmpty {
+            // Blender-style modal transforms when something is selected: R (Rotate), S (Scale), G (Grab/Move)
+            if controller.hasSelection {
+                switch chars {
+                case "r":
+                    beginModalTransform(.rotate)
+                    return
+                case "s":
+                    beginModalTransform(.scale)
+                    return
+                case "g":
+                    beginModalTransform(.grab)
+                    return
+                default:
+                    break
+                }
+            }
+
             switch chars {
             case "v": controller.activeTool = .select; return
             case "h": controller.activeTool = .hand; return
             case "p": controller.activeTool = .pen; return
             case "a": controller.activeTool = .arrow; return
             case "f": controller.activeTool = .frame; return
-            case "r": controller.activeTool = .shape; return
+            case "o": controller.activeTool = .shape; return
             case "t": controller.activeTool = .markdown; return
             case "c": controller.activeTool = .code; return
             case "l": controller.activeTool = .webLink; return
@@ -276,10 +414,333 @@ public final class InfiniteCanvasView: NSView {
     @objc public func paste(_ sender: Any?) { pasteFromPasteboard() }
     @objc public func undo(_ sender: Any?) { controller.undo() }
     @objc public func redo(_ sender: Any?) { controller.redo() }
-    @objc public override func selectAll(_ sender: Any?) {
-        controller.selectedItemIDs = Set(controller.project.items.map(\.id))
+    @objc public override func selectAll(_ sender: Any?) { controller.selectAll() }
+
+    // MARK: - Blender Modal Transform Engine
+
+    private func captureSelectionSnapshot() -> SelectionSnapshot {
+        var itemFrames: [String: CGRect] = [:]
+        var itemRotations: [String: Double] = [:]
+        for item in controller.project.items where controller.selectedItemIDs.contains(item.id) {
+            itemFrames[item.id] = item.frame
+            itemRotations[item.id] = item.rotationDegrees
+        }
+        var connPoints: [String: (start: CGPoint, end: CGPoint)] = [:]
+        for conn in controller.project.connections where controller.selectedConnectionIDs.contains(conn.id) {
+            connPoints[conn.id] = (CGPoint(x: conn.startX, y: conn.startY), CGPoint(x: conn.endX, y: conn.endY))
+        }
+        var strokePoints: [String: [InkPoint]] = [:]
+        for stroke in controller.project.strokes where controller.selectedStrokeIDs.contains(stroke.id) {
+            strokePoints[stroke.id] = stroke.points
+        }
+        return SelectionSnapshot(
+            projectBefore: controller.project,
+            itemFrames: itemFrames,
+            itemRotations: itemRotations,
+            connPoints: connPoints,
+            strokePoints: strokePoints
+        )
+    }
+
+    private func selectionWorldBounds() -> CGRect? {
+        var unionRect: CGRect?
+        for item in controller.project.items where controller.selectedItemIDs.contains(item.id) {
+            let b = BoardLayoutEngine.worldAABB(of: item)
+            unionRect = unionRect?.union(b) ?? b
+        }
+        let itemsByID = Dictionary(uniqueKeysWithValues: controller.project.items.map { ($0.id, $0) })
+        for conn in controller.project.connections where controller.selectedConnectionIDs.contains(conn.id) {
+            let (a, b) = resolvedEndpoints(for: conn, itemsByID: itemsByID)
+            let r = CGRect(x: min(a.x, b.x), y: min(a.y, b.y), width: max(1, abs(b.x - a.x)), height: max(1, abs(b.y - a.y)))
+            unionRect = unionRect?.union(r) ?? r
+        }
+        for stroke in controller.project.strokes where controller.selectedStrokeIDs.contains(stroke.id) {
+            if let b = BoardLayoutEngine.strokeBounds(stroke) {
+                unionRect = unionRect?.union(b) ?? b
+            }
+        }
+        return unionRect
+    }
+
+    private func beginModalTransform(_ kind: ModalTransformKind) {
+        guard let boundsRect = selectionWorldBounds() else { return }
+        let pivot = CGPoint(x: boundsRect.midX, y: boundsRect.midY)
+        let mouseView = bounds.contains(lastMouseViewPoint) ? lastMouseViewPoint : CGPoint(x: bounds.midX, y: bounds.midY)
+        let mouseWorld = CanvasMath.viewToWorld(mouseView, viewport: controller.project.viewport)
+        let angle = atan2(Double(mouseWorld.y - pivot.y), Double(mouseWorld.x - pivot.x))
+        let dist = max(20.0, hypot(Double(mouseWorld.x - pivot.x), Double(mouseWorld.y - pivot.y)))
+
+        let snap = captureSelectionSnapshot()
+        let initialSummary: String = switch kind {
+        case .rotate: "\(L10n.shared.t("modal.rotate")): 0°"
+        case .scale: "\(L10n.shared.t("modal.scale")): 1.00×"
+        case .grab: "\(L10n.shared.t("modal.grab")): 0, 0"
+        }
+
+        modalTransform = ModalTransformState(
+            kind: kind,
+            axis: .none,
+            pivotWorld: pivot,
+            startMouseWorld: mouseWorld,
+            startAngleRad: angle,
+            startDistance: dist,
+            numericBuffer: "",
+            liveSummary: initialSummary,
+            snapshot: snap
+        )
         needsDisplay = true
     }
+
+    private func handleModalTransformKeyDown(_ event: NSEvent) -> Bool {
+        guard var state = modalTransform else { return false }
+
+        // Escape cancels
+        if event.keyCode == 53 {
+            cancelModalTransform()
+            return true
+        }
+        // Return / Enter / Space confirms
+        if event.keyCode == 36 || event.keyCode == 76 || event.keyCode == 49 {
+            confirmModalTransform()
+            return true
+        }
+        // Backspace edits numeric input
+        if event.keyCode == 51 {
+            if !state.numericBuffer.isEmpty {
+                state.numericBuffer.removeLast()
+                modalTransform = state
+                applyModalTransformFromState(mouseWorld: CanvasMath.viewToWorld(lastMouseViewPoint, viewport: controller.project.viewport), shiftHeld: event.modifierFlags.contains(.shift))
+            }
+            return true
+        }
+
+        let chars = event.charactersIgnoringModifiers?.lowercased() ?? ""
+        if chars == "x" && (state.kind == .scale || state.kind == .grab) {
+            state.axis = (state.axis == .x) ? .none : .x
+            modalTransform = state
+            applyModalTransformFromState(mouseWorld: CanvasMath.viewToWorld(lastMouseViewPoint, viewport: controller.project.viewport), shiftHeld: event.modifierFlags.contains(.shift))
+            return true
+        }
+        if chars == "y" && (state.kind == .scale || state.kind == .grab) {
+            state.axis = (state.axis == .y) ? .none : .y
+            modalTransform = state
+            applyModalTransformFromState(mouseWorld: CanvasMath.viewToWorld(lastMouseViewPoint, viewport: controller.project.viewport), shiftHeld: event.modifierFlags.contains(.shift))
+            return true
+        }
+
+        // Numeric characters for direct entry (e.g. R 90, R -45, S 1.5, G X 100)
+        if let ch = chars.first, ("0"..."9").contains(ch) || ch == "." || ch == "," || ch == "-" {
+            let normalized = (ch == ",") ? "." : String(ch)
+            if normalized == "-" {
+                if state.numericBuffer.hasPrefix("-") {
+                    state.numericBuffer.removeFirst()
+                } else {
+                    state.numericBuffer = "-" + state.numericBuffer
+                }
+            } else if normalized == "." {
+                if !state.numericBuffer.contains(".") {
+                    state.numericBuffer.append(".")
+                }
+            } else {
+                state.numericBuffer.append(normalized)
+            }
+            modalTransform = state
+            applyModalTransformFromState(mouseWorld: CanvasMath.viewToWorld(lastMouseViewPoint, viewport: controller.project.viewport), shiftHeld: event.modifierFlags.contains(.shift))
+            return true
+        }
+
+        return true
+    }
+
+    private func applyModalTransformFromState(mouseWorld: CGPoint, shiftHeld: Bool) {
+        guard var state = modalTransform else { return }
+        let snap = state.snapshot
+        let pivot = state.pivotWorld
+        let parsedNumber = Double(state.numericBuffer)
+
+        switch state.kind {
+        case .rotate:
+            var deltaDeg: Double
+            if let num = parsedNumber {
+                deltaDeg = num
+            } else {
+                let curAngle = atan2(Double(mouseWorld.y - pivot.y), Double(mouseWorld.x - pivot.x))
+                deltaDeg = (curAngle - state.startAngleRad) * 180.0 / .pi
+                if shiftHeld {
+                    deltaDeg = (deltaDeg / 15.0).rounded() * 15.0
+                }
+            }
+            let singleItemOnly = snap.itemFrames.count == 1 && snap.connPoints.isEmpty && snap.strokePoints.isEmpty
+            for idx in controller.project.items.indices {
+                let id = controller.project.items[idx].id
+                guard let origFrame = snap.itemFrames[id], let origRot = snap.itemRotations[id], !controller.project.items[idx].isLocked else { continue }
+                if singleItemOnly {
+                    controller.project.items[idx].frame = origFrame
+                    controller.project.items[idx].rotationDegrees = BoardLayoutEngine.normalizeAngle(origRot + deltaDeg)
+                } else {
+                    let origCenter = CGPoint(x: origFrame.midX, y: origFrame.midY)
+                    let newCenter = BoardLayoutEngine.rotatePoint(origCenter, around: pivot, degrees: deltaDeg)
+                    controller.project.items[idx].x = Double(newCenter.x) - Double(origFrame.width) / 2.0
+                    controller.project.items[idx].y = Double(newCenter.y) - Double(origFrame.height) / 2.0
+                    controller.project.items[idx].width = Double(origFrame.width)
+                    controller.project.items[idx].height = Double(origFrame.height)
+                    controller.project.items[idx].rotationDegrees = BoardLayoutEngine.normalizeAngle(origRot + deltaDeg)
+                }
+            }
+            for idx in controller.project.connections.indices {
+                let id = controller.project.connections[idx].id
+                guard let orig = snap.connPoints[id] else { continue }
+                if controller.project.connections[idx].fromItemID == nil {
+                    let p = BoardLayoutEngine.rotatePoint(orig.start, around: pivot, degrees: deltaDeg)
+                    controller.project.connections[idx].startX = Double(p.x)
+                    controller.project.connections[idx].startY = Double(p.y)
+                }
+                if controller.project.connections[idx].toItemID == nil {
+                    let p = BoardLayoutEngine.rotatePoint(orig.end, around: pivot, degrees: deltaDeg)
+                    controller.project.connections[idx].endX = Double(p.x)
+                    controller.project.connections[idx].endY = Double(p.y)
+                }
+            }
+            for idx in controller.project.strokes.indices {
+                let id = controller.project.strokes[idx].id
+                guard let origPts = snap.strokePoints[id] else { continue }
+                controller.project.strokes[idx].points = origPts.map { pt in
+                    let r = BoardLayoutEngine.rotatePoint(CGPoint(x: pt.x, y: pt.y), around: pivot, degrees: deltaDeg)
+                    return InkPoint(x: Double(r.x), y: Double(r.y), pressure: pt.pressure)
+                }
+            }
+            let display = state.numericBuffer.isEmpty ? String(format: "%.1f°", deltaDeg) : "\(state.numericBuffer)°"
+            state.liveSummary = "\(L10n.shared.t("modal.rotate")): \(display)"
+
+        case .scale:
+            var factor: Double
+            if let num = parsedNumber, num > 0.05 {
+                factor = min(max(num, 0.05), 20.0)
+            } else {
+                let curDist = hypot(Double(mouseWorld.x - pivot.x), Double(mouseWorld.y - pivot.y))
+                factor = min(max(curDist / state.startDistance, 0.1), 15.0)
+                if shiftHeld {
+                    factor = (factor * 20.0).rounded() / 20.0
+                }
+            }
+            let sx = (state.axis == .y) ? 1.0 : factor
+            let sy = (state.axis == .x) ? 1.0 : factor
+
+            for idx in controller.project.items.indices {
+                let id = controller.project.items[idx].id
+                guard let orig = snap.itemFrames[id], !controller.project.items[idx].isLocked else { continue }
+                let origCenter = CGPoint(x: orig.midX, y: orig.midY)
+                let newCenterX = Double(pivot.x) + (Double(origCenter.x) - Double(pivot.x)) * sx
+                let newCenterY = Double(pivot.y) + (Double(origCenter.y) - Double(pivot.y)) * sy
+                let newW = max(40.0, Double(orig.width) * sx)
+                let newH = max(32.0, Double(orig.height) * sy)
+                controller.project.items[idx].x = newCenterX - newW / 2.0
+                controller.project.items[idx].y = newCenterY - newH / 2.0
+                controller.project.items[idx].width = newW
+                controller.project.items[idx].height = newH
+            }
+            for idx in controller.project.connections.indices {
+                let id = controller.project.connections[idx].id
+                guard let orig = snap.connPoints[id] else { continue }
+                if controller.project.connections[idx].fromItemID == nil {
+                    controller.project.connections[idx].startX = Double(pivot.x) + (Double(orig.start.x) - Double(pivot.x)) * sx
+                    controller.project.connections[idx].startY = Double(pivot.y) + (Double(orig.start.y) - Double(pivot.y)) * sy
+                }
+                if controller.project.connections[idx].toItemID == nil {
+                    controller.project.connections[idx].endX = Double(pivot.x) + (Double(orig.end.x) - Double(pivot.x)) * sx
+                    controller.project.connections[idx].endY = Double(pivot.y) + (Double(orig.end.y) - Double(pivot.y)) * sy
+                }
+            }
+            for idx in controller.project.strokes.indices {
+                let id = controller.project.strokes[idx].id
+                guard let origPts = snap.strokePoints[id] else { continue }
+                controller.project.strokes[idx].points = origPts.map { pt in
+                    InkPoint(
+                        x: Double(pivot.x) + (pt.x - Double(pivot.x)) * sx,
+                        y: Double(pivot.y) + (pt.y - Double(pivot.y)) * sy,
+                        pressure: pt.pressure
+                    )
+                }
+            }
+            let axisSuffix = state.axis == .x ? " (X)" : (state.axis == .y ? " (Y)" : "")
+            let valStr = state.numericBuffer.isEmpty ? String(format: "%.2f×", factor) : "\(state.numericBuffer)×"
+            state.liveSummary = "\(L10n.shared.t("modal.scale"))\(axisSuffix): \(valStr)"
+
+        case .grab:
+            var dx = Double(mouseWorld.x - state.startMouseWorld.x)
+            var dy = Double(mouseWorld.y - state.startMouseWorld.y)
+            if let num = parsedNumber {
+                switch state.axis {
+                case .x: dx = num; dy = 0
+                case .y: dx = 0; dy = num
+                case .none: dx = num; dy = 0
+                }
+            } else {
+                if state.axis == .x { dy = 0 }
+                if state.axis == .y { dx = 0 }
+            }
+            applyTranslation(dx: dx, dy: dy, snapshot: snap)
+            let axisSuffix = state.axis == .x ? " (X)" : (state.axis == .y ? " (Y)" : "")
+            state.liveSummary = "\(L10n.shared.t("modal.grab"))\(axisSuffix): \(Int(round(dx))), \(Int(round(dy)))"
+        }
+
+        modalTransform = state
+        syncWebViews()
+        updateHoverPlayerFrame()
+        needsDisplay = true
+    }
+
+    private func confirmModalTransform() {
+        guard let state = modalTransform else { return }
+        let finalProject = controller.project
+        controller.project = state.snapshot.projectBefore
+        controller.pushUndoSnapshot()
+        controller.project = finalProject
+        modalTransform = nil
+        controller.scheduleSave()
+        syncWebViews()
+        updateHoverPlayerFrame()
+        needsDisplay = true
+    }
+
+    private func cancelModalTransform() {
+        guard let state = modalTransform else { return }
+        controller.project = state.snapshot.projectBefore
+        modalTransform = nil
+        syncWebViews()
+        updateHoverPlayerFrame()
+        needsDisplay = true
+    }
+
+    private func applyTranslation(dx: Double, dy: Double, snapshot: SelectionSnapshot) {
+        for idx in controller.project.items.indices {
+            let id = controller.project.items[idx].id
+            guard let orig = snapshot.itemFrames[id], !controller.project.items[idx].isLocked else { continue }
+            controller.project.items[idx].x = Double(orig.origin.x) + dx
+            controller.project.items[idx].y = Double(orig.origin.y) + dy
+        }
+        for idx in controller.project.connections.indices {
+            let id = controller.project.connections[idx].id
+            guard let orig = snapshot.connPoints[id] else { continue }
+            if controller.project.connections[idx].fromItemID == nil {
+                controller.project.connections[idx].startX = Double(orig.start.x) + dx
+                controller.project.connections[idx].startY = Double(orig.start.y) + dy
+            }
+            if controller.project.connections[idx].toItemID == nil {
+                controller.project.connections[idx].endX = Double(orig.end.x) + dx
+                controller.project.connections[idx].endY = Double(orig.end.y) + dy
+            }
+        }
+        for idx in controller.project.strokes.indices {
+            let id = controller.project.strokes[idx].id
+            guard let origPts = snapshot.strokePoints[id] else { continue }
+            controller.project.strokes[idx].points = origPts.map { pt in
+                InkPoint(x: pt.x + dx, y: pt.y + dy, pressure: pt.pressure)
+            }
+        }
+    }
+
+    // MARK: - Copy / Paste
 
     public func copySelectionToPasteboard() {
         let selected = controller.project.items.filter { controller.selectedItemIDs.contains($0.id) }
@@ -298,12 +759,11 @@ public final class InfiniteCanvasView: NSView {
         }
     }
 
-    public func pasteFromPasteboard() {
+    public func pasteFromPasteboard(atWorldPoint explicitWorld: CGPoint? = nil) {
         let pb = NSPasteboard.general
         let anchorView = bounds.contains(lastMouseViewPoint) ? lastMouseViewPoint : CGPoint(x: bounds.midX, y: bounds.midY)
-        let worldPt = CanvasMath.viewToWorld(anchorView, viewport: controller.project.viewport)
+        let worldPt = explicitWorld ?? CanvasMath.viewToWorld(anchorView, viewport: controller.project.viewport)
 
-        // 1. Internal Axolotl items
         if let data = pb.data(forType: axolotlItemsPasteboardType),
            let decoded = try? JSONDecoder().decode([BoardItem].self, from: data),
            !decoded.isEmpty {
@@ -317,6 +777,7 @@ public final class InfiniteCanvasView: NSView {
                     y: item.y + 32,
                     width: item.width,
                     height: item.height,
+                    rotationDegrees: item.rotationDegrees,
                     zIndex: controller.nextZIndex(for: item.kind),
                     colorHex: item.colorHex,
                     strokeColorHex: item.strokeColorHex,
@@ -336,25 +797,24 @@ public final class InfiniteCanvasView: NSView {
                 newSelection.insert(copy.id)
             }
             controller.selectedItemIDs = newSelection
+            controller.selectedConnectionIDs.removeAll()
+            controller.selectedStrokeIDs.removeAll()
             controller.scheduleSave()
             needsDisplay = true
             return
         }
 
-        // 2. File URLs (images, GIFs, videos, Live Photos)
         if let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
            !urls.isEmpty {
             controller.importFiles(urls, atWorldPoint: worldPt)
             return
         }
 
-        // 3. Direct clipboard image (e.g. macOS screenshot Ctrl+Cmd+Shift+4)
         if let img = NSImage(pasteboard: pb), img.size.width > 1 {
             controller.importClipboardImage(img, atWorldPoint: worldPt)
             return
         }
 
-        // 4. URL or plain text / Markdown
         if let str = pb.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines), !str.isEmpty {
             if let url = URL(string: str), let scheme = url.scheme?.lowercased(), (scheme == "http" || scheme == "https") {
                 controller.addWebLink(urlString: str, atWorldPoint: worldPt, embedImmediately: false)
@@ -379,9 +839,7 @@ public final class InfiniteCanvasView: NSView {
 
     // MARK: - Drag & Drop
 
-    public override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
-        .copy
-    }
+    public override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation { .copy }
 
     public override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
         let dropView = convert(sender.draggingLocation, from: nil)
@@ -422,12 +880,232 @@ public final class InfiniteCanvasView: NSView {
         return false
     }
 
+    // MARK: - PureRef-Style Right-Click Context Menu
+
+    public override func menu(for event: NSEvent) -> NSMenu? {
+        if modalTransform != nil {
+            cancelModalTransform()
+            return nil
+        }
+
+        let viewPt = convert(event.locationInWindow, from: nil)
+        let worldPt = CanvasMath.viewToWorld(viewPt, viewport: controller.project.viewport)
+        contextMenuWorldPoint = worldPt
+
+        // If right-clicking an unselected item, select it immediately (standard PureRef / macOS behavior)
+        if let hit = topItem(at: worldPt) {
+            if !controller.selectedItemIDs.contains(hit.id) {
+                controller.selectedItemIDs = [hit.id]
+                controller.selectedConnectionIDs.removeAll()
+                controller.selectedStrokeIDs.removeAll()
+                needsDisplay = true
+            }
+        } else if let conn = connectionHit(atWorldPoint: worldPt) {
+            if !controller.selectedConnectionIDs.contains(conn.id) {
+                controller.selectedConnectionIDs = [conn.id]
+                controller.selectedItemIDs.removeAll()
+                controller.selectedStrokeIDs.removeAll()
+                needsDisplay = true
+            }
+        } else if let stroke = strokeHit(atWorldPoint: worldPt) {
+            if !controller.selectedStrokeIDs.contains(stroke.id) {
+                controller.selectedStrokeIDs = [stroke.id]
+                controller.selectedItemIDs.removeAll()
+                controller.selectedConnectionIDs.removeAll()
+                needsDisplay = true
+            }
+        }
+
+        let l10n = L10n.shared
+        let menu = NSMenu()
+        let itemCount = controller.selectedItemIDs.count
+
+        if itemCount >= 2 {
+            // Align submenu
+            let alignItem = NSMenuItem(title: l10n.t("ctx.align"), action: nil, keyEquivalent: "")
+            let alignSub = NSMenu()
+            alignSub.addItem(makeMenuItem(l10n.t("ctx.align_left"), action: #selector(ctxAlignLeft)))
+            alignSub.addItem(makeMenuItem(l10n.t("ctx.align_center_h"), action: #selector(ctxAlignCenterH)))
+            alignSub.addItem(makeMenuItem(l10n.t("ctx.align_right"), action: #selector(ctxAlignRight)))
+            alignSub.addItem(.separator())
+            alignSub.addItem(makeMenuItem(l10n.t("ctx.align_top"), action: #selector(ctxAlignTop)))
+            alignSub.addItem(makeMenuItem(l10n.t("ctx.align_center_v"), action: #selector(ctxAlignCenterV)))
+            alignSub.addItem(makeMenuItem(l10n.t("ctx.align_bottom"), action: #selector(ctxAlignBottom)))
+            if itemCount >= 3 {
+                alignSub.addItem(.separator())
+                alignSub.addItem(makeMenuItem(l10n.t("ctx.distribute_h"), action: #selector(ctxDistributeH)))
+                alignSub.addItem(makeMenuItem(l10n.t("ctx.distribute_v"), action: #selector(ctxDistributeV)))
+            }
+            alignItem.submenu = alignSub
+            menu.addItem(alignItem)
+
+            // Arrange submenu (PureRef style)
+            let arrangeItem = NSMenuItem(title: l10n.t("ctx.arrange"), action: nil, keyEquivalent: "")
+            let arrangeSub = NSMenu()
+            arrangeSub.addItem(makeMenuItem(l10n.t("ctx.arrange_pack"), action: #selector(ctxArrangePack)))
+            arrangeSub.addItem(.separator())
+            arrangeSub.addItem(makeMenuItem(l10n.t("ctx.arrange_horizontal"), action: #selector(ctxArrangeHorizontal)))
+            arrangeSub.addItem(makeMenuItem(l10n.t("ctx.arrange_vertical"), action: #selector(ctxArrangeVertical)))
+            arrangeSub.addItem(makeMenuItem(l10n.t("ctx.arrange_grid"), action: #selector(ctxArrangeGrid)))
+            arrangeSub.addItem(.separator())
+            arrangeSub.addItem(makeMenuItem(l10n.t("ctx.arrange_name"), action: #selector(ctxArrangeByName)))
+            arrangeSub.addItem(makeMenuItem(l10n.t("ctx.arrange_order"), action: #selector(ctxArrangeByOrder)))
+            arrangeItem.submenu = arrangeSub
+            menu.addItem(arrangeItem)
+
+            // Normalize submenu (PureRef style)
+            let normItem = NSMenuItem(title: l10n.t("ctx.normalize"), action: nil, keyEquivalent: "")
+            let normSub = NSMenu()
+            normSub.addItem(makeMenuItem(l10n.t("ctx.normalize_width"), action: #selector(ctxNormalizeWidth)))
+            normSub.addItem(makeMenuItem(l10n.t("ctx.normalize_height"), action: #selector(ctxNormalizeHeight)))
+            normSub.addItem(makeMenuItem(l10n.t("ctx.normalize_area"), action: #selector(ctxNormalizeArea)))
+            normItem.submenu = normSub
+            menu.addItem(normItem)
+
+            menu.addItem(.separator())
+        }
+
+        if controller.hasSelection {
+            // Transform submenu (Blender shortcuts + quick 90° rotations)
+            let tfItem = NSMenuItem(title: l10n.t("ctx.transform"), action: nil, keyEquivalent: "")
+            let tfSub = NSMenu()
+            tfSub.addItem(makeMenuItem(l10n.t("ctx.rotate_cw"), action: #selector(ctxRotateCW)))
+            tfSub.addItem(makeMenuItem(l10n.t("ctx.rotate_ccw"), action: #selector(ctxRotateCCW)))
+            tfSub.addItem(makeMenuItem(l10n.t("ctx.rotate_180"), action: #selector(ctxRotate180)))
+            tfSub.addItem(makeMenuItem(l10n.t("ctx.rotate_reset"), action: #selector(ctxRotateReset)))
+            tfSub.addItem(.separator())
+            tfSub.addItem(makeMenuItem(l10n.t("ctx.modal_rotate"), action: #selector(ctxStartRotate)))
+            tfSub.addItem(makeMenuItem(l10n.t("ctx.modal_scale"), action: #selector(ctxStartScale)))
+            tfSub.addItem(makeMenuItem(l10n.t("ctx.modal_grab"), action: #selector(ctxStartGrab)))
+            tfItem.submenu = tfSub
+            menu.addItem(tfItem)
+
+            if itemCount >= 1 {
+                let orderItem = NSMenuItem(title: l10n.t("ctx.order"), action: nil, keyEquivalent: "")
+                let orderSub = NSMenu()
+                orderSub.addItem(makeMenuItem(l10n.t("ctx.bring_front"), action: #selector(ctxBringFront)))
+                orderSub.addItem(makeMenuItem(l10n.t("ctx.bring_forward"), action: #selector(ctxBringForward)))
+                orderSub.addItem(makeMenuItem(l10n.t("ctx.send_backward"), action: #selector(ctxSendBackward)))
+                orderSub.addItem(makeMenuItem(l10n.t("ctx.send_back"), action: #selector(ctxSendBack)))
+                orderSub.addItem(.separator())
+                if itemCount >= 2 {
+                    orderSub.addItem(makeMenuItem(l10n.t("ctx.group"), action: #selector(ctxGroup)))
+                }
+                let hasGrouped = controller.project.items.contains { controller.selectedItemIDs.contains($0.id) && $0.groupID != nil }
+                if hasGrouped {
+                    orderSub.addItem(makeMenuItem(l10n.t("ctx.ungroup"), action: #selector(ctxUngroup)))
+                }
+                orderSub.addItem(.separator())
+                let hasUnlocked = controller.project.items.contains { controller.selectedItemIDs.contains($0.id) && !$0.isLocked }
+                orderSub.addItem(makeMenuItem(hasUnlocked ? l10n.t("ctx.lock") : l10n.t("ctx.unlock"), action: #selector(ctxToggleLock)))
+                orderSub.addItem(makeMenuItem(l10n.t("ctx.hide"), action: #selector(ctxHide)))
+                orderItem.submenu = orderSub
+                menu.addItem(orderItem)
+            }
+
+            addPluginsSubmenu(to: menu, l10n: l10n)
+
+            menu.addItem(.separator())
+            menu.addItem(makeMenuItem(l10n.t("ctx.duplicate"), action: #selector(ctxDuplicate)))
+            menu.addItem(makeMenuItem(l10n.t("ctx.copy"), action: #selector(copy(_:))))
+            menu.addItem(makeMenuItem(l10n.t("ctx.delete"), action: #selector(ctxDelete)))
+        } else {
+            menu.addItem(makeMenuItem(l10n.t("ctx.paste_here"), action: #selector(ctxPasteHere)))
+            menu.addItem(.separator())
+            menu.addItem(makeMenuItem(l10n.t("ctx.select_all"), action: #selector(selectAll(_:))))
+            menu.addItem(makeMenuItem(l10n.t("zoom.fit"), action: #selector(ctxFitAll)))
+            if controller.project.items.contains(where: \.isHidden) {
+                menu.addItem(makeMenuItem(l10n.t("ctx.show_all_hidden"), action: #selector(ctxShowAllHidden)))
+            }
+            addPluginsSubmenu(to: menu, l10n: l10n)
+        }
+
+        return menu
+    }
+
+    private func addPluginsSubmenu(to menu: NSMenu, l10n: L10n) {
+        let pluginItem = NSMenuItem(title: l10n.t("plugins.title"), action: nil, keyEquivalent: "")
+        let sub = NSMenu()
+        var addedCommands = 0
+        for plugin in controller.plugins {
+            for cmd in plugin.manifest.commands where cmd.triggers.contains(.contextMenu) {
+                let item = NSMenuItem(title: "\(plugin.manifest.name): \(cmd.title)", action: #selector(ctxRunPlugin(_:)), keyEquivalent: "")
+                item.target = self
+                item.representedObject = [plugin.id, cmd.id]
+                sub.addItem(item)
+                addedCommands += 1
+            }
+        }
+        if addedCommands > 0 {
+            sub.addItem(.separator())
+        }
+        sub.addItem(makeMenuItem(l10n.t("plugins.open_folder"), action: #selector(ctxOpenPluginsFolder)))
+        pluginItem.submenu = sub
+        menu.addItem(pluginItem)
+    }
+
+    private func makeMenuItem(_ title: String, action: Selector) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+        item.target = self
+        return item
+    }
+
+    @objc private func ctxAlignLeft() { controller.alignSelection(.left) }
+    @objc private func ctxAlignCenterH() { controller.alignSelection(.centerH) }
+    @objc private func ctxAlignRight() { controller.alignSelection(.right) }
+    @objc private func ctxAlignTop() { controller.alignSelection(.top) }
+    @objc private func ctxAlignCenterV() { controller.alignSelection(.centerV) }
+    @objc private func ctxAlignBottom() { controller.alignSelection(.bottom) }
+    @objc private func ctxDistributeH() { controller.distributeSelection(.horizontal) }
+    @objc private func ctxDistributeV() { controller.distributeSelection(.vertical) }
+    @objc private func ctxArrangePack() { controller.arrangeSelection(.packOptimal) }
+    @objc private func ctxArrangeHorizontal() { controller.arrangeSelection(.horizontal) }
+    @objc private func ctxArrangeVertical() { controller.arrangeSelection(.vertical) }
+    @objc private func ctxArrangeGrid() { controller.arrangeSelection(.grid) }
+    @objc private func ctxArrangeByName() { controller.arrangeSelection(.byName) }
+    @objc private func ctxArrangeByOrder() { controller.arrangeSelection(.byOrder) }
+    @objc private func ctxNormalizeWidth() { controller.normalizeSelection(.sameWidth) }
+    @objc private func ctxNormalizeHeight() { controller.normalizeSelection(.sameHeight) }
+    @objc private func ctxNormalizeArea() { controller.normalizeSelection(.sameArea) }
+    @objc private func ctxRotateCW() { controller.rotateSelection(byDegrees: 90) }
+    @objc private func ctxRotateCCW() { controller.rotateSelection(byDegrees: -90) }
+    @objc private func ctxRotate180() { controller.rotateSelection(byDegrees: 180) }
+    @objc private func ctxRotateReset() { controller.resetSelectionRotation() }
+    @objc private func ctxStartRotate() { beginModalTransform(.rotate) }
+    @objc private func ctxStartScale() { beginModalTransform(.scale) }
+    @objc private func ctxStartGrab() { beginModalTransform(.grab) }
+    @objc private func ctxBringFront() { controller.bringSelectionToFront() }
+    @objc private func ctxBringForward() { controller.bringSelectionForward() }
+    @objc private func ctxSendBackward() { controller.sendSelectionBackward() }
+    @objc private func ctxSendBack() { controller.sendSelectionToBack() }
+    @objc private func ctxGroup() { controller.groupSelection() }
+    @objc private func ctxUngroup() { controller.ungroupSelection() }
+    @objc private func ctxHide() { controller.hideSelection() }
+    @objc private func ctxShowAllHidden() { controller.showAllHiddenItems() }
+    @objc private func ctxToggleLock() { controller.toggleLockSelection() }
+    @objc private func ctxOpenPluginsFolder() { controller.openPluginsFolder() }
+    @objc private func ctxRunPlugin(_ sender: NSMenuItem) {
+        guard let pair = sender.representedObject as? [String], pair.count == 2 else { return }
+        controller.runPluginCommand(pluginID: pair[0], commandID: pair[1])
+    }
+    @objc private func ctxDuplicate() { controller.duplicateSelection() }
+    @objc private func ctxDelete() { controller.deleteSelection() }
+    @objc private func ctxPasteHere() { pasteFromPasteboard(atWorldPoint: contextMenuWorldPoint) }
+    @objc private func ctxFitAll() { fitAllContent() }
+
     // MARK: - Mouse & Stylus Input
 
     public override func mouseMoved(with event: NSEvent) {
         let viewPt = convert(event.locationInWindow, from: nil)
         lastMouseViewPoint = viewPt
         let worldPt = CanvasMath.viewToWorld(viewPt, viewport: controller.project.viewport)
+
+        if modalTransform != nil {
+            applyModalTransformFromState(mouseWorld: worldPt, shiftHeld: event.modifierFlags.contains(.shift))
+            return
+        }
+
+        updateCursor(atViewPoint: viewPt)
         updateHoverMediaTarget(atWorldPoint: worldPt)
     }
 
@@ -435,8 +1113,15 @@ public final class InfiniteCanvasView: NSView {
         stopAllHoverPlayback()
     }
 
+    public override func rightMouseDown(with event: NSEvent) {
+        if modalTransform != nil {
+            cancelModalTransform()
+            return
+        }
+        super.rightMouseDown(with: event)
+    }
+
     public override func otherMouseDown(with event: NSEvent) {
-        // Middle mouse button always pans
         let viewPt = convert(event.locationInWindow, from: nil)
         dragMode = .panning(startView: viewPt, startViewport: controller.project.viewport)
         NSCursor.closedHand.set()
@@ -462,6 +1147,13 @@ public final class InfiniteCanvasView: NSView {
 
     public override func mouseDown(with event: NSEvent) {
         window?.makeFirstResponder(self)
+
+        // Left-click confirms active Blender modal transform
+        if modalTransform != nil {
+            confirmModalTransform()
+            return
+        }
+
         if inlineEditorContainer != nil {
             commitInlineEditor()
         }
@@ -470,14 +1162,12 @@ public final class InfiniteCanvasView: NSView {
         lastMouseViewPoint = viewPt
         let worldPt = CanvasMath.viewToWorld(viewPt, viewport: controller.project.viewport)
 
-        // Pan tool or Space held
         if isSpaceHeld || controller.activeTool == .hand {
             dragMode = .panning(startView: viewPt, startViewport: controller.project.viewport)
             NSCursor.closedHand.set()
             return
         }
 
-        // Stylus / Pen freehand drawing with real pressure
         if controller.activeTool == .pen {
             let p = Double(event.pressure > 0.01 ? event.pressure : 0.5)
             dragMode = .drawingInk(points: [InkPoint(x: Double(worldPt.x), y: Double(worldPt.y), pressure: p)])
@@ -485,7 +1175,6 @@ public final class InfiniteCanvasView: NSView {
             return
         }
 
-        // Diagram Arrow connector tool
         if controller.activeTool == .arrow {
             let hitItem = topItem(at: worldPt)
             dragMode = .drawingArrow(fromItemID: hitItem?.id, startWorld: worldPt, currentWorld: worldPt)
@@ -493,7 +1182,6 @@ public final class InfiniteCanvasView: NSView {
             return
         }
 
-        // Quick-create tools (Frame, Shape, Markdown, Code, Web Link)
         switch controller.activeTool {
         case .frame:
             dragMode = .creatingBox(kind: .frame, startWorld: worldPt, currentWorld: worldPt)
@@ -556,13 +1244,38 @@ public final class InfiniteCanvasView: NSView {
             break
         }
 
-        // Select tool: check inline action buttons on cards (Web Embed toggle / Open URL / Copy Code)
+        // PRIORITY 1: Hit-test resize & rotation handles on selected items FIRST
+        // (handles extend outside item bounds so they must run before topItem(at:))
+        if let (handleItem, handle) = hitTestSelectionHandle(atViewPoint: viewPt) {
+            guard !handleItem.isLocked else { return }
+            if handle == .rotate {
+                let centerWorld = CGPoint(x: handleItem.frame.midX, y: handleItem.frame.midY)
+                let startAngle = atan2(Double(worldPt.y - centerWorld.y), Double(worldPt.x - centerWorld.x))
+                dragMode = .rotatingItem(
+                    id: handleItem.id,
+                    startAngleRad: startAngle,
+                    initialRotation: handleItem.rotationDegrees,
+                    didRecordUndo: false
+                )
+                return
+            } else {
+                dragMode = .resizingItem(
+                    id: handleItem.id,
+                    handle: handle,
+                    startWorld: worldPt,
+                    initialItem: handleItem,
+                    didRecordUndo: false
+                )
+                return
+            }
+        }
+
+        // PRIORITY 2: Hit-test items (using rotation-aware containment)
         if let hit = topItem(at: worldPt) {
-            if handleInlineCardButtonClick(item: hit, viewPoint: viewPt) {
+            if handleInlineCardButtonClick(item: hit, worldPoint: worldPt) {
                 return
             }
 
-            // Double-click opens inline editor for editable items or opens URL
             if event.clickCount == 2 {
                 if hit.kind == .markdown || hit.kind == .code || hit.kind == .shape || hit.kind == .frame || hit.kind == .webLink {
                     beginInlineEditing(item: hit)
@@ -570,45 +1283,67 @@ public final class InfiniteCanvasView: NSView {
                 }
             }
 
-            // Check resize handle on selected item
-            if controller.selectedItemIDs.contains(hit.id),
-               let corner = resizeCorner(for: hit, atViewPoint: viewPt) {
-                dragMode = .resizingItem(id: hit.id, corner: corner, startWorld: worldPt, initialFrame: hit.frame, didRecordUndo: false)
-                return
-            }
-
-            // Update selection
+            let groupSet = event.modifierFlags.contains(.option) ? Set([hit.id]) : controller.expandedGroupIDs(for: hit.id)
             if event.modifierFlags.contains(.shift) {
                 if controller.selectedItemIDs.contains(hit.id) {
-                    controller.selectedItemIDs.remove(hit.id)
+                    controller.selectedItemIDs.subtract(groupSet)
                 } else {
-                    controller.selectedItemIDs.insert(hit.id)
+                    controller.selectedItemIDs.formUnion(groupSet)
                 }
             } else if !controller.selectedItemIDs.contains(hit.id) {
-                controller.selectedItemIDs = [hit.id]
+                controller.selectedItemIDs = groupSet
+                controller.selectedConnectionIDs.removeAll()
+                controller.selectedStrokeIDs.removeAll()
             }
-            controller.selectedConnectionID = nil
 
-            var initialFrames: [String: CGRect] = [:]
-            for item in controller.project.items where controller.selectedItemIDs.contains(item.id) {
-                initialFrames[item.id] = item.frame
-            }
-            dragMode = .movingItems(startWorld: worldPt, initialFrames: initialFrames, didRecordUndo: false)
+            let snap = captureSelectionSnapshot()
+            dragMode = .movingSelection(startWorld: worldPt, snapshot: snap, didRecordUndo: false)
             needsDisplay = true
             return
         }
 
-        // Check connection hit
+        // PRIORITY 3: Hit-test diagram arrows
         if let conn = connectionHit(atWorldPoint: worldPt) {
-            controller.selectedConnectionID = conn.id
-            controller.selectedItemIDs.removeAll()
+            if event.modifierFlags.contains(.shift) {
+                if controller.selectedConnectionIDs.contains(conn.id) {
+                    controller.selectedConnectionIDs.remove(conn.id)
+                } else {
+                    controller.selectedConnectionIDs.insert(conn.id)
+                }
+            } else if !controller.selectedConnectionIDs.contains(conn.id) {
+                controller.selectedConnectionIDs = [conn.id]
+                controller.selectedItemIDs.removeAll()
+                controller.selectedStrokeIDs.removeAll()
+            }
+            let snap = captureSelectionSnapshot()
+            dragMode = .movingSelection(startWorld: worldPt, snapshot: snap, didRecordUndo: false)
+            needsDisplay = true
+            return
+        }
+
+        // PRIORITY 4: Hit-test freehand ink strokes
+        if let stroke = strokeHit(atWorldPoint: worldPt) {
+            if event.modifierFlags.contains(.shift) {
+                if controller.selectedStrokeIDs.contains(stroke.id) {
+                    controller.selectedStrokeIDs.remove(stroke.id)
+                } else {
+                    controller.selectedStrokeIDs.insert(stroke.id)
+                }
+            } else if !controller.selectedStrokeIDs.contains(stroke.id) {
+                controller.selectedStrokeIDs = [stroke.id]
+                controller.selectedItemIDs.removeAll()
+                controller.selectedConnectionIDs.removeAll()
+            }
+            let snap = captureSelectionSnapshot()
+            dragMode = .movingSelection(startWorld: worldPt, snapshot: snap, didRecordUndo: false)
             needsDisplay = true
             return
         }
 
         // Empty canvas click -> clear selection & start marquee box
         controller.selectedItemIDs.removeAll()
-        controller.selectedConnectionID = nil
+        controller.selectedConnectionIDs.removeAll()
+        controller.selectedStrokeIDs.removeAll()
         dragMode = .marquee(startWorld: worldPt, currentWorld: worldPt)
         needsDisplay = true
     }
@@ -623,61 +1358,63 @@ public final class InfiniteCanvasView: NSView {
             break
 
         case .panning(let startView, let startVP):
+            controller.signalCanvasNavigation()
             controller.project.viewport.offsetX = startVP.offsetX + Double(viewPt.x - startView.x)
             controller.project.viewport.offsetY = startVP.offsetY + Double(viewPt.y - startView.y)
             syncWebViews()
             updateHoverPlayerFrame()
             needsDisplay = true
 
-        case .movingItems(let startWorld, let initialFrames, let didRecordUndo):
+        case .movingSelection(let startWorld, let snapshot, let didRecordUndo):
             if !didRecordUndo {
                 controller.pushUndoSnapshot()
-                dragMode = .movingItems(startWorld: startWorld, initialFrames: initialFrames, didRecordUndo: true)
+                dragMode = .movingSelection(startWorld: startWorld, snapshot: snapshot, didRecordUndo: true)
             }
-            let dx = worldPt.x - startWorld.x
-            let dy = worldPt.y - startWorld.y
-            for idx in controller.project.items.indices {
-                let id = controller.project.items[idx].id
-                guard let orig = initialFrames[id], !controller.project.items[idx].isLocked else { continue }
-                controller.project.items[idx].x = Double(orig.origin.x + dx)
-                controller.project.items[idx].y = Double(orig.origin.y + dy)
+            let dx = Double(worldPt.x - startWorld.x)
+            let dy = Double(worldPt.y - startWorld.y)
+            applyTranslation(dx: dx, dy: dy, snapshot: snapshot)
+            syncWebViews()
+            updateHoverPlayerFrame()
+            needsDisplay = true
+
+        case .resizingItem(let id, let handle, let startWorld, let initialItem, let didRecordUndo):
+            if !didRecordUndo {
+                controller.pushUndoSnapshot()
+                dragMode = .resizingItem(id: id, handle: handle, startWorld: startWorld, initialItem: initialItem, didRecordUndo: true)
+            }
+            let freeAspect = event.modifierFlags.contains(.shift)
+            let fromCenter = event.modifierFlags.contains(.option)
+            if let idx = controller.project.items.firstIndex(where: { $0.id == id }) {
+                let updatedFrame = computeResizedFrame(
+                    initial: initialItem,
+                    handle: handle,
+                    startWorld: startWorld,
+                    currentWorld: worldPt,
+                    freeAspect: freeAspect,
+                    fromCenter: fromCenter
+                )
+                controller.project.items[idx].frame = updatedFrame
             }
             syncWebViews()
             updateHoverPlayerFrame()
             needsDisplay = true
 
-        case .resizingItem(let id, let corner, let startWorld, let initialFrame, let didRecordUndo):
+        case .rotatingItem(let id, let startAngleRad, let initialRotation, let didRecordUndo):
             if !didRecordUndo {
                 controller.pushUndoSnapshot()
-                dragMode = .resizingItem(id: id, corner: corner, startWorld: startWorld, initialFrame: initialFrame, didRecordUndo: true)
+                dragMode = .rotatingItem(id: id, startAngleRad: startAngleRad, initialRotation: initialRotation, didRecordUndo: true)
             }
-            let dx = worldPt.x - startWorld.x
-            let dy = worldPt.y - startWorld.y
             if let idx = controller.project.items.firstIndex(where: { $0.id == id }) {
-                var f = initialFrame
-                switch corner {
-                case .bottomRight:
-                    f.size.width = max(80, initialFrame.width + dx)
-                    f.size.height = max(48, initialFrame.height + dy)
-                case .bottomLeft:
-                    let newW = max(80, initialFrame.width - dx)
-                    f.origin.x = initialFrame.maxX - newW
-                    f.size.width = newW
-                    f.size.height = max(48, initialFrame.height + dy)
-                case .topRight:
-                    let newH = max(48, initialFrame.height - dy)
-                    f.origin.y = initialFrame.maxY - newH
-                    f.size.width = max(80, initialFrame.width + dx)
-                    f.size.height = newH
-                case .topLeft:
-                    let newW = max(80, initialFrame.width - dx)
-                    let newH = max(48, initialFrame.height - dy)
-                    f.origin.x = initialFrame.maxX - newW
-                    f.origin.y = initialFrame.maxY - newH
-                    f.size.width = newW
-                    f.size.height = newH
+                let item = controller.project.items[idx]
+                let centerWorld = CGPoint(x: item.frame.midX, y: item.frame.midY)
+                let curAngle = atan2(Double(worldPt.y - centerWorld.y), Double(worldPt.x - centerWorld.x))
+                var newDeg = initialRotation + (curAngle - startAngleRad) * 180.0 / .pi
+                if event.modifierFlags.contains(.shift) {
+                    newDeg = (newDeg / 15.0).rounded() * 15.0
                 }
-                controller.project.items[idx].frame = f
+                newDeg = BoardLayoutEngine.normalizeAngle(newDeg)
+                controller.project.items[idx].rotationDegrees = newDeg
+                liveRotationBadge = (String(format: "%.0f°", newDeg), CGPoint(x: viewPt.x + 14, y: viewPt.y - 24))
             }
             syncWebViews()
             updateHoverPlayerFrame()
@@ -687,7 +1424,19 @@ public final class InfiniteCanvasView: NSView {
             dragMode = .marquee(startWorld: startWorld, currentWorld: worldPt)
             let rect = normalizedRect(from: startWorld, to: worldPt)
             controller.selectedItemIDs = Set(
-                controller.project.items.filter { $0.frame.intersects(rect) }.map(\.id)
+                controller.project.items.filter { !$0.isHidden && BoardLayoutEngine.worldAABB(of: $0).intersects(rect) }.map(\.id)
+            )
+            let itemsByID = Dictionary(uniqueKeysWithValues: controller.project.items.map { ($0.id, $0) })
+            controller.selectedConnectionIDs = Set(
+                controller.project.connections.filter { conn in
+                    let (a, b) = resolvedEndpoints(for: conn, itemsByID: itemsByID)
+                    return BoardLayoutEngine.segmentIntersectsRect(a, b, rect: rect)
+                }.map(\.id)
+            )
+            controller.selectedStrokeIDs = Set(
+                controller.project.strokes.filter { stroke in
+                    stroke.points.contains { rect.contains(CGPoint(x: $0.x, y: $0.y)) }
+                }.map(\.id)
             )
             needsDisplay = true
 
@@ -715,13 +1464,16 @@ public final class InfiniteCanvasView: NSView {
     public override func mouseUp(with event: NSEvent) {
         let viewPt = convert(event.locationInWindow, from: nil)
         let worldPt = CanvasMath.viewToWorld(viewPt, viewport: controller.project.viewport)
+        liveRotationBadge = nil
 
         switch dragMode {
         case .panning:
             NSCursor.arrow.set()
             controller.scheduleSave()
 
-        case .movingItems(_, _, let didRecordUndo), .resizingItem(_, _, _, _, let didRecordUndo):
+        case .movingSelection(_, _, let didRecordUndo),
+             .resizingItem(_, _, _, _, let didRecordUndo),
+             .rotatingItem(_, _, _, let didRecordUndo):
             if didRecordUndo {
                 controller.scheduleSave()
             }
@@ -787,40 +1539,155 @@ public final class InfiniteCanvasView: NSView {
         needsDisplay = true
     }
 
-    // MARK: - Inline Card Action Buttons
+    // MARK: - Rotation-Aware Proportional / Free Resize Math
 
-    private func cardActionRects(for item: BoardItem) -> (primary: CGRect?, secondary: CGRect?) {
-        let vr = CanvasMath.worldRectToView(item.frame, viewport: controller.project.viewport)
-        guard vr.width >= 110 && vr.height >= 44 else { return (nil, nil) }
+    private func computeResizedFrame(
+        initial: BoardItem,
+        handle: HandleKind,
+        startWorld: CGPoint,
+        currentWorld: CGPoint,
+        freeAspect: Bool,
+        fromCenter: Bool
+    ) -> CGRect {
+        let rad = -initial.rotationDegrees * .pi / 180.0
+        let c = cos(rad)
+        let s = sin(rad)
+        let rawDx = Double(currentWorld.x - startWorld.x)
+        let rawDy = Double(currentWorld.y - startWorld.y)
+        // Project drag delta into item's local unrotated axes
+        let ldx = rawDx * c - rawDy * s
+        let ldy = rawDx * s + rawDy * c
+
+        let minW = 60.0
+        let minH = 44.0
+        let aspect = initial.width / max(initial.height, 1.0)
+
+        var newW = initial.width
+        var newH = initial.height
+        var anchorLocalX = 0.0
+        var anchorLocalY = 0.0
+        let mult = fromCenter ? 2.0 : 1.0
+
+        switch handle {
+        case .right:
+            newW = max(minW, initial.width + ldx * mult)
+            anchorLocalX = -initial.width / 2.0
+        case .left:
+            newW = max(minW, initial.width - ldx * mult)
+            anchorLocalX = initial.width / 2.0
+        case .bottom:
+            newH = max(minH, initial.height + ldy * mult)
+            anchorLocalY = -initial.height / 2.0
+        case .top:
+            newH = max(minH, initial.height - ldy * mult)
+            anchorLocalY = initial.height / 2.0
+        case .bottomRight:
+            newW = max(minW, initial.width + ldx * mult)
+            newH = max(minH, initial.height + ldy * mult)
+            if !freeAspect {
+                let scale = max(newW / initial.width, newH / initial.height)
+                newW = max(minW, initial.width * scale)
+                newH = max(minH, newW / aspect)
+            }
+            anchorLocalX = -initial.width / 2.0
+            anchorLocalY = -initial.height / 2.0
+        case .bottomLeft:
+            newW = max(minW, initial.width - ldx * mult)
+            newH = max(minH, initial.height + ldy * mult)
+            if !freeAspect {
+                let scale = max(newW / initial.width, newH / initial.height)
+                newW = max(minW, initial.width * scale)
+                newH = max(minH, newW / aspect)
+            }
+            anchorLocalX = initial.width / 2.0
+            anchorLocalY = -initial.height / 2.0
+        case .topRight:
+            newW = max(minW, initial.width + ldx * mult)
+            newH = max(minH, initial.height - ldy * mult)
+            if !freeAspect {
+                let scale = max(newW / initial.width, newH / initial.height)
+                newW = max(minW, initial.width * scale)
+                newH = max(minH, newW / aspect)
+            }
+            anchorLocalX = -initial.width / 2.0
+            anchorLocalY = initial.height / 2.0
+        case .topLeft:
+            newW = max(minW, initial.width - ldx * mult)
+            newH = max(minH, initial.height - ldy * mult)
+            if !freeAspect {
+                let scale = max(newW / initial.width, newH / initial.height)
+                newW = max(minW, initial.width * scale)
+                newH = max(minH, newW / aspect)
+            }
+            anchorLocalX = initial.width / 2.0
+            anchorLocalY = initial.height / 2.0
+        case .rotate:
+            return initial.frame
+        }
+
+        if fromCenter {
+            let cx = initial.x + initial.width / 2.0
+            let cy = initial.y + initial.height / 2.0
+            return CGRect(x: cx - newW / 2.0, y: cy - newH / 2.0, width: newW, height: newH)
+        }
+
+        // Keep opposite corner/edge pinned in world space even when rotated
+        let anchorWorld = BoardLayoutEngine.itemLocalToWorld(CGPoint(x: anchorLocalX, y: anchorLocalY), item: initial)
+        let newAnchorLocalX: Double = switch handle {
+        case .right, .topRight, .bottomRight: -newW / 2.0
+        case .left, .topLeft, .bottomLeft: newW / 2.0
+        default: 0.0
+        }
+        let newAnchorLocalY: Double = switch handle {
+        case .bottom, .bottomLeft, .bottomRight: -newH / 2.0
+        case .top, .topLeft, .topRight: newH / 2.0
+        default: 0.0
+        }
+        let rotRad = initial.rotationDegrees * .pi / 180.0
+        let rc = cos(rotRad)
+        let rs = sin(rotRad)
+        let rotAnchorX = newAnchorLocalX * rc - newAnchorLocalY * rs
+        let rotAnchorY = newAnchorLocalX * rs + newAnchorLocalY * rc
+        let newCenterX = Double(anchorWorld.x) - rotAnchorX
+        let newCenterY = Double(anchorWorld.y) - rotAnchorY
+
+        return CGRect(x: newCenterX - newW / 2.0, y: newCenterY - newH / 2.0, width: newW, height: newH)
+    }
+
+    // MARK: - Inline Card Action Buttons (in Local Item World Space)
+
+    private func localCardActionRects(for item: BoardItem) -> (primary: CGRect?, secondary: CGRect?) {
+        guard item.width >= 110 && item.height >= 44 else { return (nil, nil) }
+        let local = CGRect(x: -item.width / 2.0, y: -item.height / 2.0, width: item.width, height: item.height)
 
         switch item.kind {
         case .webLink:
-            let btnH: CGFloat = 22
-            let embedRect = CGRect(x: vr.maxX - 78, y: vr.minY + 8, width: 70, height: btnH)
-            let openRect = CGRect(x: vr.maxX - 108, y: vr.minY + 8, width: 24, height: btnH)
+            let embedRect = CGRect(x: local.maxX - 78, y: local.minY + 6, width: 70, height: 22)
+            let openRect = CGRect(x: local.maxX - 108, y: local.minY + 6, width: 24, height: 22)
             return (embedRect, openRect)
         case .code:
-            let copyRect = CGRect(x: vr.maxX - 58, y: vr.minY + 6, width: 50, height: 20)
+            let copyRect = CGRect(x: local.maxX - 58, y: local.minY + 4, width: 50, height: 20)
             return (copyRect, nil)
         default:
             return (nil, nil)
         }
     }
 
-    private func handleInlineCardButtonClick(item: BoardItem, viewPoint: CGPoint) -> Bool {
-        let rects = cardActionRects(for: item)
+    private func handleInlineCardButtonClick(item: BoardItem, worldPoint: CGPoint) -> Bool {
+        let localPt = BoardLayoutEngine.worldToItemLocal(worldPoint, item: item)
+        let rects = localCardActionRects(for: item)
         if item.kind == .webLink {
-            if let embedRect = rects.primary, embedRect.contains(viewPoint) {
+            if let embedRect = rects.primary, embedRect.contains(localPt) {
                 controller.toggleWebEmbed(itemID: item.id)
                 return true
             }
-            if let openRect = rects.secondary, openRect.contains(viewPoint),
+            if let openRect = rects.secondary, openRect.contains(localPt),
                let urlStr = item.urlString, let url = URL(string: urlStr) {
                 NSWorkspace.shared.open(url)
                 return true
             }
         } else if item.kind == .code {
-            if let copyRect = rects.primary, copyRect.contains(viewPoint) {
+            if let copyRect = rects.primary, copyRect.contains(localPt) {
                 let pb = NSPasteboard.general
                 pb.clearContents()
                 pb.setString(item.textContent, forType: .string)
@@ -831,13 +1698,13 @@ public final class InfiniteCanvasView: NSView {
         return false
     }
 
-    // MARK: - Inline Editor Overlay (Markdown / Code / Shape / Frame / Web Link)
+    // MARK: - Inline Editor Overlay
 
     private func beginInlineEditing(item: BoardItem) {
         commitInlineEditor()
         editingItemID = item.id
 
-        let vr = CanvasMath.worldRectToView(item.frame, viewport: controller.project.viewport)
+        let vr = CanvasMath.worldRectToView(BoardLayoutEngine.worldAABB(of: item), viewport: controller.project.viewport)
         let editorW = max(260, min(vr.width, 480))
         let editorH = max(140, min(vr.height, 340))
         let editorRect = CGRect(
@@ -892,7 +1759,6 @@ public final class InfiniteCanvasView: NSView {
             container.addSubview(scroll)
             self.inlineTextView = tv
         } else {
-            // Compact height for title-only items (Shape / Frame / Web Link)
             container.frame.size.height = 46
             self.inlineTextView = nil
         }
@@ -903,9 +1769,7 @@ public final class InfiniteCanvasView: NSView {
         window?.makeFirstResponder(inlineTextView ?? titleField)
     }
 
-    @objc private func handleDoneEditing() {
-        commitInlineEditor()
-    }
+    @objc private func handleDoneEditing() { commitInlineEditor() }
 
     private func commitInlineEditor() {
         guard let id = editingItemID else { return }
@@ -929,6 +1793,9 @@ public final class InfiniteCanvasView: NSView {
             }
         }
 
+        codeHighlightCache.removeValue(forKey: id)
+        markdownCache.removeValue(forKey: id)
+
         inlineEditorContainer?.removeFromSuperview()
         inlineEditorContainer = nil
         inlineTitleField = nil
@@ -939,7 +1806,7 @@ public final class InfiniteCanvasView: NSView {
         needsDisplay = true
     }
 
-    // MARK: - Live Hover Media Playback (Inspired by LiveFrame)
+    // MARK: - Live Hover Media Playback
 
     private func updateHoverMediaTarget(atWorldPoint worldPt: CGPoint) {
         let hit = topItem(at: worldPt)
@@ -951,9 +1818,7 @@ public final class InfiniteCanvasView: NSView {
             }
         }()
 
-        if playableHit?.id == hoveredItemID {
-            return
-        }
+        if playableHit?.id == hoveredItemID { return }
 
         teardownHoverPlayback()
         hoveredItemID = playableHit?.id
@@ -974,7 +1839,7 @@ public final class InfiniteCanvasView: NSView {
             pLayer.videoGravity = .resizeAspectFill
             pLayer.cornerRadius = 8
             pLayer.masksToBounds = true
-            pLayer.frame = CanvasMath.worldRectToView(item.frame, viewport: controller.project.viewport)
+            positionHoverPlayerLayer(pLayer, for: item)
 
             self.layer?.addSublayer(pLayer)
             self.hoverPlayer = queue
@@ -988,6 +1853,19 @@ public final class InfiniteCanvasView: NSView {
             self.hoverGIFFrameIndex = 0
             self.hoverGIFFrame = seq.frames.first
             scheduleNextGIFFrame()
+        }
+    }
+
+    private func positionHoverPlayerLayer(_ pLayer: AVPlayerLayer, for item: BoardItem) {
+        let vp = controller.project.viewport
+        let centerView = CanvasMath.worldToView(CGPoint(x: item.frame.midX, y: item.frame.midY), viewport: vp)
+        let w = CGFloat(item.width * vp.zoom)
+        let h = CGFloat(item.height * vp.zoom)
+        pLayer.transform = CATransform3DIdentity
+        pLayer.bounds = CGRect(x: 0, y: 0, width: w, height: h)
+        pLayer.position = centerView
+        if abs(item.rotationDegrees) > 0.0001 {
+            pLayer.transform = CATransform3DMakeRotation(CGFloat(item.rotationDegrees * .pi / 180.0), 0, 0, 1)
         }
     }
 
@@ -1018,7 +1896,7 @@ public final class InfiniteCanvasView: NSView {
         }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        pLayer.frame = CanvasMath.worldRectToView(item.frame, viewport: controller.project.viewport)
+        positionHoverPlayerLayer(pLayer, for: item)
         CATransaction.commit()
     }
 
@@ -1035,27 +1913,29 @@ public final class InfiniteCanvasView: NSView {
         hoverGIFFrame = nil
     }
 
-    // MARK: - Embedded WKWebView Management (Web Iframe Mode)
+    // MARK: - Embedded WKWebView Management (Native pageZoom Locked to Canvas Zoom)
 
     private func syncWebViews() {
-        let activeEmbeds = controller.project.items.filter { $0.kind == .webLink && $0.isWebEmbedActive }
+        let activeEmbeds = controller.project.items.filter { !$0.isHidden && $0.kind == .webLink && $0.isWebEmbedActive }
         let activeIDs = Set(activeEmbeds.map(\.id))
 
-        // Remove stale WKWebViews immediately to release WebKit memory
         for (id, wv) in webViews where !activeIDs.contains(id) {
             wv.stopLoading()
             wv.removeFromSuperview()
             webViews.removeValue(forKey: id)
         }
 
-        let headerH: CGFloat = 34
+        let vp = controller.project.viewport
+        let zoom = CGFloat(vp.zoom)
+        let headerH: CGFloat = 34.0 * zoom
+
         for item in activeEmbeds {
-            let vr = CanvasMath.worldRectToView(item.frame, viewport: controller.project.viewport)
+            let vr = CanvasMath.worldRectToView(item.frame, viewport: vp)
             let wvFrame = CGRect(
-                x: vr.minX + 2,
+                x: vr.minX + 2 * zoom,
                 y: vr.minY + headerH,
-                width: max(80, vr.width - 4),
-                height: max(60, vr.height - headerH - 2)
+                width: max(40, vr.width - 4 * zoom),
+                height: max(30, vr.height - headerH - 2 * zoom)
             )
 
             let wv: WKWebView
@@ -1076,32 +1956,111 @@ public final class InfiniteCanvasView: NSView {
                 wv = created
             }
             wv.frame = wvFrame
-            wv.isHidden = !bounds.intersects(vr)
+            // Scale page content smoothly with canvas zoom instead of reflowing CSS layout
+            if abs(wv.pageZoom - zoom) > 0.005 {
+                wv.pageZoom = max(0.2, min(zoom, 5.0))
+            }
+            wv.isHidden = !bounds.intersects(vr) || abs(item.rotationDegrees) > 1.0
         }
     }
 
-    // MARK: - Hit Testing
+    // MARK: - Handle Geometry, Cursor Feedback & Hit Testing
 
-    private func topItem(at worldPoint: CGPoint) -> BoardItem? {
-        let sorted = controller.project.items.sorted { $0.zIndex > $1.zIndex }
-        return sorted.first { $0.frame.contains(worldPoint) }
+    private func handleViewPositions(for item: BoardItem) -> [(HandleKind, CGPoint)] {
+        let vp = controller.project.viewport
+        let hw = item.width / 2.0
+        let hh = item.height / 2.0
+        let localPoints: [(HandleKind, CGPoint)] = [
+            (.topLeft, CGPoint(x: -hw, y: -hh)),
+            (.topRight, CGPoint(x: hw, y: -hh)),
+            (.bottomLeft, CGPoint(x: -hw, y: hh)),
+            (.bottomRight, CGPoint(x: hw, y: hh)),
+            (.top, CGPoint(x: 0, y: -hh)),
+            (.bottom, CGPoint(x: 0, y: hh)),
+            (.left, CGPoint(x: -hw, y: 0)),
+            (.right, CGPoint(x: hw, y: 0))
+        ]
+        var result = localPoints.map { kind, localPt in
+            let wPt = BoardLayoutEngine.itemLocalToWorld(localPt, item: item)
+            return (kind, CanvasMath.worldToView(wPt, viewport: vp))
+        }
+
+        // Dedicated rotation handle 26 pt above the item's top center in screen space
+        let topMidView = CanvasMath.worldToView(BoardLayoutEngine.itemLocalToWorld(CGPoint(x: 0, y: -hh), item: item), viewport: vp)
+        let centerView = CanvasMath.worldToView(CGPoint(x: item.frame.midX, y: item.frame.midY), viewport: vp)
+        let vx = topMidView.x - centerView.x
+        let vy = topMidView.y - centerView.y
+        let len = max(hypot(vx, vy), 1.0)
+        let rotHandleView = CGPoint(x: topMidView.x + (vx / len) * 26.0, y: topMidView.y + (vy / len) * 26.0)
+        result.append((.rotate, rotHandleView))
+        return result
     }
 
-    private func resizeCorner(for item: BoardItem, atViewPoint viewPt: CGPoint) -> ResizeCorner? {
-        let vr = CanvasMath.worldRectToView(item.frame, viewport: controller.project.viewport)
-        let r: CGFloat = 9
-        let corners: [(ResizeCorner, CGPoint)] = [
-            (.topLeft, CGPoint(x: vr.minX, y: vr.minY)),
-            (.topRight, CGPoint(x: vr.maxX, y: vr.minY)),
-            (.bottomLeft, CGPoint(x: vr.minX, y: vr.maxY)),
-            (.bottomRight, CGPoint(x: vr.maxX, y: vr.maxY))
-        ]
-        for (corner, pt) in corners {
-            if hypot(viewPt.x - pt.x, viewPt.y - pt.y) <= r {
-                return corner
+    private func hitTestSelectionHandle(atViewPoint viewPt: CGPoint) -> (BoardItem, HandleKind)? {
+        // Show and hit-test handles on selected unlocked items (highest zIndex first)
+        let selectedItems = controller.project.items
+            .filter { controller.selectedItemIDs.contains($0.id) && !$0.isLocked && !$0.isHidden }
+            .sorted { $0.zIndex > $1.zIndex }
+
+        let hitRadius: CGFloat = 14.0
+        for item in selectedItems {
+            let handles = handleViewPositions(for: item)
+            // Test rotation handle & corners first, then edge midpoints
+            for (kind, pt) in handles where kind == .rotate {
+                if hypot(viewPt.x - pt.x, viewPt.y - pt.y) <= hitRadius {
+                    return (item, .rotate)
+                }
+            }
+            for (kind, pt) in handles where kind == .topLeft || kind == .topRight || kind == .bottomLeft || kind == .bottomRight {
+                if hypot(viewPt.x - pt.x, viewPt.y - pt.y) <= hitRadius {
+                    return (item, kind)
+                }
+            }
+            for (kind, pt) in handles where kind == .top || kind == .bottom || kind == .left || kind == .right {
+                if hypot(viewPt.x - pt.x, viewPt.y - pt.y) <= hitRadius - 2.0 {
+                    return (item, kind)
+                }
+            }
+
+            // PureRef/Figma outer-corner rotation zone (14..28 pt outside corners)
+            let centerView = CanvasMath.worldToView(CGPoint(x: item.frame.midX, y: item.frame.midY), viewport: controller.project.viewport)
+            for (kind, pt) in handles where kind == .topLeft || kind == .topRight || kind == .bottomLeft || kind == .bottomRight {
+                let d = hypot(viewPt.x - pt.x, viewPt.y - pt.y)
+                if d > hitRadius && d <= 26.0 {
+                    let outerDot = (viewPt.x - pt.x) * (pt.x - centerView.x) + (viewPt.y - pt.y) * (pt.y - centerView.y)
+                    if outerDot > 0 {
+                        return (item, .rotate)
+                    }
+                }
             }
         }
         return nil
+    }
+
+    private func updateCursor(atViewPoint viewPt: CGPoint) {
+        if isSpaceHeld || controller.activeTool == .hand {
+            NSCursor.openHand.set()
+            return
+        }
+        if controller.activeTool == .pen || controller.activeTool == .arrow || controller.activeTool == .shape || controller.activeTool == .frame {
+            NSCursor.crosshair.set()
+            return
+        }
+        if let (_, handle) = hitTestSelectionHandle(atViewPoint: viewPt) {
+            switch handle {
+            case .left, .right: NSCursor.resizeLeftRight.set()
+            case .top, .bottom: NSCursor.resizeUpDown.set()
+            case .rotate: NSCursor.pointingHand.set()
+            case .topLeft, .topRight, .bottomLeft, .bottomRight: NSCursor.crosshair.set()
+            }
+            return
+        }
+        NSCursor.arrow.set()
+    }
+
+    private func topItem(at worldPoint: CGPoint) -> BoardItem? {
+        let sorted = controller.project.items.filter { !$0.isHidden }.sorted { $0.zIndex > $1.zIndex }
+        return sorted.first { BoardLayoutEngine.contains(worldPoint: worldPoint, in: $0) }
     }
 
     private func connectionHit(atWorldPoint pt: CGPoint) -> BoardConnection? {
@@ -1112,6 +2071,21 @@ public final class InfiniteCanvasView: NSView {
             let (a, b) = resolvedEndpoints(for: conn, itemsByID: itemsByID)
             if distanceFromPoint(pt, toSegment: (a, b)) <= threshold {
                 return conn
+            }
+        }
+        return nil
+    }
+
+    private func strokeHit(atWorldPoint pt: CGPoint) -> InkStroke? {
+        let threshold: CGFloat = 10.0 / max(CGFloat(controller.project.viewport.zoom), 0.25)
+        for stroke in controller.project.strokes.reversed() {
+            guard stroke.points.count >= 2 else { continue }
+            for i in 1..<stroke.points.count {
+                let a = CGPoint(x: stroke.points[i - 1].x, y: stroke.points[i - 1].y)
+                let b = CGPoint(x: stroke.points[i].x, y: stroke.points[i].y)
+                if distanceFromPoint(pt, toSegment: (a, b)) <= threshold + CGFloat(stroke.baseWidth) {
+                    return stroke
+                }
             }
         }
         return nil
@@ -1132,7 +2106,7 @@ public final class InfiniteCanvasView: NSView {
         let toItem = conn.toItemID.flatMap { itemsByID[$0] }
 
         if let a = fromItem, let b = toItem {
-            return CanvasMath.edgeEndpoints(from: a.frame, to: b.frame)
+            return CanvasMath.edgeEndpoints(from: BoardLayoutEngine.worldAABB(of: a), to: BoardLayoutEngine.worldAABB(of: b))
         }
         let start = fromItem.map { CGPoint(x: $0.frame.midX, y: $0.frame.midY) } ?? CGPoint(x: conn.startX, y: conn.startY)
         let end = toItem.map { CGPoint(x: $0.frame.midX, y: $0.frame.midY) } ?? CGPoint(x: conn.endX, y: conn.endY)
@@ -1143,14 +2117,14 @@ public final class InfiniteCanvasView: NSView {
         CGRect(x: min(a.x, b.x), y: min(a.y, b.y), width: abs(b.x - a.x), height: abs(b.y - a.y))
     }
 
-    // MARK: - CoreGraphics Drawing (120 Hz Crisp Rendering)
+    // MARK: - CoreGraphics Drawing (120 Hz Crisp Vector + Rotated Rendering)
 
     public override func draw(_ dirtyRect: NSRect) {
         guard let cg = NSGraphicsContext.current?.cgContext else { return }
         let project = controller.project
         let vp = project.viewport
 
-        // 1. Project Backdrop (Solid color, Wallpaper image, or PureRef Transparent)
+        // 1. Project Backdrop
         drawBackdrop(in: bounds, project: project, cg: cg)
 
         // 2. Adaptive Infinite Grid
@@ -1158,14 +2132,14 @@ public final class InfiniteCanvasView: NSView {
             drawGrid(in: bounds, viewport: vp, style: project.gridStyle, cg: cg)
         }
 
-        // 3. Board Items (sorted back-to-front by zIndex)
-        let sortedItems = project.items.sorted { $0.zIndex < $1.zIndex }
+        // 3. Board Items (drawn in their own rotated local world-space so text & borders scale cleanly)
+        let sortedItems = project.items.filter { !$0.isHidden }.sorted { $0.zIndex < $1.zIndex }
         let itemsByID = Dictionary(uniqueKeysWithValues: sortedItems.map { ($0.id, $0) })
 
         for item in sortedItems {
-            let vr = CanvasMath.worldRectToView(item.frame, viewport: vp)
-            guard vr.intersects(bounds.insetBy(dx: -40, dy: -40)) else { continue }
-            drawItem(item, inViewRect: vr, zoom: CGFloat(vp.zoom), cg: cg)
+            let aabbView = CanvasMath.worldRectToView(BoardLayoutEngine.worldAABB(of: item), viewport: vp)
+            guard aabbView.intersects(bounds.insetBy(dx: -50, dy: -50)) else { continue }
+            drawItem(item, viewport: vp, cg: cg)
         }
 
         // 4. Diagram Arrows / Connections
@@ -1173,20 +2147,26 @@ public final class InfiniteCanvasView: NSView {
             let (wa, wb) = resolvedEndpoints(for: conn, itemsByID: itemsByID)
             let va = CanvasMath.worldToView(wa, viewport: vp)
             let vb = CanvasMath.worldToView(wb, viewport: vp)
-            let isSelected = (controller.selectedConnectionID == conn.id)
+            let isSelected = controller.selectedConnectionIDs.contains(conn.id)
             drawArrow(from: va, to: vb, conn: conn, isSelected: isSelected, zoom: CGFloat(vp.zoom), cg: cg)
         }
 
         // 5. Pressure-Sensitive Ink Strokes
         for stroke in project.strokes {
-            drawInkStroke(stroke, viewport: vp, cg: cg)
+            let isSelected = controller.selectedStrokeIDs.contains(stroke.id)
+            drawInkStroke(stroke, viewport: vp, isSelected: isSelected, cg: cg)
         }
 
-        // 6. Active Drag Previews (Ink, Arrow, Box, Marquee)
+        // 6. Screen-Space Selection Handles (constant crisp size at any zoom)
+        for item in sortedItems where controller.selectedItemIDs.contains(item.id) {
+            drawSelectionHandles(for: item, cg: cg)
+        }
+
+        // 7. Active Drag Previews
         switch dragMode {
         case .drawingInk(let points):
             let preview = InkStroke(points: points, colorHex: controller.activeColorHex, baseWidth: controller.activeStrokeWidth)
-            drawInkStroke(preview, viewport: vp, cg: cg)
+            drawInkStroke(preview, viewport: vp, isSelected: false, cg: cg)
         case .drawingArrow(_, let startW, let curW):
             let va = CanvasMath.worldToView(startW, viewport: vp)
             let vb = CanvasMath.worldToView(curW, viewport: vp)
@@ -1211,6 +2191,14 @@ public final class InfiniteCanvasView: NSView {
             p.stroke()
         default:
             break
+        }
+
+        // 8. Live Rotation Badge or Blender Modal Transform HUD Pill
+        if let badge = liveRotationBadge {
+            drawSmallPill(text: badge.text, at: badge.viewPoint, bg: NSColor.black.withAlphaComponent(0.78), fg: .white)
+        }
+        if let modal = modalTransform {
+            drawModalTransformBanner(modal, cg: cg)
         }
     }
 
@@ -1281,201 +2269,233 @@ public final class InfiniteCanvasView: NSView {
         cg.restoreGState()
     }
 
-    private func drawItem(_ item: BoardItem, inViewRect vr: CGRect, zoom: CGFloat, cg: CGContext) {
+    /// Renders an item in its own rotated world-space transform so text, padding, borders,
+    /// and media scale cleanly as one unified vector surface at any zoom level.
+    private func drawItem(_ item: BoardItem, viewport: CanvasViewport, cg: CGContext) {
         let isSelected = controller.selectedItemIDs.contains(item.id)
         let accent = AxolotlPalette.nsColor(fromHex: item.strokeColorHex)
-        let radius: CGFloat = min(10, max(4, 9 * zoom))
+        let zoom = CGFloat(viewport.zoom)
+        let centerView = CanvasMath.worldToView(CGPoint(x: item.frame.midX, y: item.frame.midY), viewport: viewport)
+        let lr = CGRect(x: -item.width / 2.0, y: -item.height / 2.0, width: item.width, height: item.height)
+        let radius: CGFloat = 9.0
+
+        NSGraphicsContext.saveGraphicsState()
+        cg.translateBy(x: centerView.x, y: centerView.y)
+        if abs(item.rotationDegrees) > 0.0001 {
+            cg.rotate(by: CGFloat(item.rotationDegrees * .pi / 180.0))
+        }
+        cg.scaleBy(x: zoom, y: zoom)
 
         switch item.kind {
         case .frame:
-            let path = NSBezierPath(roundedRect: vr, xRadius: radius, yRadius: radius)
+            let path = NSBezierPath(roundedRect: lr, xRadius: radius, yRadius: radius)
             accent.withAlphaComponent(0.10).setFill()
             path.fill()
             accent.withAlphaComponent(isSelected ? 0.95 : 0.45).setStroke()
-            path.lineWidth = isSelected ? 2.0 : 1.2
+            path.lineWidth = (isSelected ? 2.0 : 1.2) / max(zoom, 0.35)
             path.stroke()
 
             if !item.title.isEmpty {
                 let attrs: [NSAttributedString.Key: Any] = [
-                    .font: NSFont.systemFont(ofSize: max(10, min(14, 12.5 * zoom)), weight: .semibold),
+                    .font: NSFont.systemFont(ofSize: 13.0, weight: .semibold),
                     .foregroundColor: accent.withAlphaComponent(0.95)
                 ]
-                (item.title as NSString).draw(at: NSPoint(x: vr.minX + 10, y: vr.minY + 8), withAttributes: attrs)
+                (item.title as NSString).draw(at: NSPoint(x: lr.minX + 10, y: lr.minY + 8), withAttributes: attrs)
             }
 
         case .shape:
-            let path = shapePath(kind: item.shapeKind, rect: vr, zoom: zoom)
+            let path = shapePath(kind: item.shapeKind, rect: lr)
             AxolotlPalette.nsColor(fromHex: item.colorHex, alpha: 0.92).setFill()
             path.fill()
             accent.withAlphaComponent(isSelected ? 1.0 : 0.78).setStroke()
-            path.lineWidth = isSelected ? 2.2 : 1.5
+            path.lineWidth = (isSelected ? 2.2 : 1.5) / max(zoom, 0.35)
             path.stroke()
 
             if !item.title.isEmpty {
                 let para = NSMutableParagraphStyle()
                 para.alignment = .center
                 let attrs: [NSAttributedString.Key: Any] = [
-                    .font: NSFont.systemFont(ofSize: max(10, min(16, 13 * zoom)), weight: .semibold),
+                    .font: NSFont.systemFont(ofSize: 13.0, weight: .semibold),
                     .foregroundColor: AxolotlPalette.nsColor(fromHex: item.textColorHex),
                     .paragraphStyle: para
                 ]
                 let textSize = (item.title as NSString).size(withAttributes: attrs)
-                let textRect = CGRect(x: vr.minX + 8, y: vr.midY - textSize.height / 2.0, width: vr.width - 16, height: textSize.height + 2)
+                let textRect = CGRect(x: lr.minX + 8, y: lr.midY - textSize.height / 2.0, width: lr.width - 16, height: textSize.height + 2)
                 (item.title as NSString).draw(in: textRect, withAttributes: attrs)
             }
 
         case .image, .gif, .video, .livePhoto:
-            let cardPath = NSBezierPath(roundedRect: vr, xRadius: radius, yRadius: radius)
+            let cardPath = NSBezierPath(roundedRect: lr, xRadius: radius, yRadius: radius)
             NSColor(calibratedRed: 0.09, green: 0.11, blue: 0.15, alpha: 0.95).setFill()
             cardPath.fill()
 
             NSGraphicsContext.saveGraphicsState()
             cardPath.addClip()
             if item.id == hoveredItemID, item.kind == .gif, let gifFrame = hoverGIFFrame {
-                let nsImg = NSImage(cgImage: gifFrame, size: vr.size)
-                nsImg.draw(in: vr, from: .zero, operation: .sourceOver, fraction: 1.0, respectFlipped: true, hints: nil)
+                let nsImg = NSImage(cgImage: gifFrame, size: lr.size)
+                nsImg.draw(in: lr, from: .zero, operation: .sourceOver, fraction: 1.0, respectFlipped: true, hints: nil)
             } else if let filename = item.mediaAssetFilename {
                 let url = controller.store.assetURL(projectID: controller.project.id, filename: filename)
-                let maxPx = Int(max(vr.width, vr.height) * 2.0)
+                let maxPx = Int(max(lr.width, lr.height) * max(zoom, 0.5) * 2.0)
                 if let img = MediaLoader.shared.loadPreviewImage(url: url, kind: item.kind, maxPixelSize: maxPx) {
-                    let drawRect = aspectFillRect(imageSize: img.size, in: vr)
+                    let drawRect = aspectFillRect(imageSize: img.size, in: lr)
                     img.draw(in: drawRect, from: .zero, operation: .sourceOver, fraction: 1.0, respectFlipped: true, hints: nil)
                 }
             }
             NSGraphicsContext.restoreGraphicsState()
 
-            // Subtle media badge (LIVE / GIF / VID)
-            if item.kind != .image && vr.width > 70 {
+            if item.kind != .image && lr.width > 70 {
                 let badgeText = item.kind == .livePhoto ? "LIVE" : (item.kind == .gif ? "GIF" : "VIDEO")
-                drawSmallPill(text: badgeText, at: CGPoint(x: vr.minX + 8, y: vr.minY + 8), bg: NSColor.black.withAlphaComponent(0.58), fg: .white)
+                drawSmallPill(text: badgeText, at: CGPoint(x: lr.minX + 8, y: lr.minY + 8), bg: NSColor.black.withAlphaComponent(0.58), fg: .white)
             }
 
             let borderCol = isSelected ? accent : NSColor.white.withAlphaComponent(0.14)
             borderCol.setStroke()
-            cardPath.lineWidth = isSelected ? 2.2 : 1.0
+            cardPath.lineWidth = (isSelected ? 2.2 : 1.0) / max(zoom, 0.35)
             cardPath.stroke()
 
         case .markdown:
-            drawCardChrome(vr: vr, radius: radius, bgHex: item.colorHex, accent: accent, isSelected: isSelected)
-            drawMarkdownCard(item: item, vr: vr, zoom: zoom, accent: accent)
+            drawCardChrome(lr: lr, radius: radius, bgHex: item.colorHex, accent: accent, isSelected: isSelected, zoom: zoom)
+            drawMarkdownCard(item: item, lr: lr, accent: accent)
 
         case .code:
-            drawCardChrome(vr: vr, radius: radius, bgHex: item.colorHex, accent: accent, isSelected: isSelected)
-            drawCodeCard(item: item, vr: vr, zoom: zoom, accent: accent)
+            drawCardChrome(lr: lr, radius: radius, bgHex: item.colorHex, accent: accent, isSelected: isSelected, zoom: zoom)
+            drawCodeCard(item: item, lr: lr, accent: accent)
 
         case .webLink:
-            drawCardChrome(vr: vr, radius: radius, bgHex: item.colorHex, accent: accent, isSelected: isSelected)
-            drawWebLinkCard(item: item, vr: vr, zoom: zoom, accent: accent)
+            drawCardChrome(lr: lr, radius: radius, bgHex: item.colorHex, accent: accent, isSelected: isSelected, zoom: zoom)
+            drawWebLinkCard(item: item, lr: lr, accent: accent)
 
         case .model3D:
-            drawCardChrome(vr: vr, radius: radius, bgHex: item.colorHex, accent: accent, isSelected: isSelected)
+            drawCardChrome(lr: lr, radius: radius, bgHex: item.colorHex, accent: accent, isSelected: isSelected, zoom: zoom)
             let para = NSMutableParagraphStyle()
             para.alignment = .center
             let titleAttrs: [NSAttributedString.Key: Any] = [
-                .font: NSFont.systemFont(ofSize: max(10, 12 * zoom), weight: .semibold),
+                .font: NSFont.systemFont(ofSize: 12.5, weight: .semibold),
                 .foregroundColor: NSColor.white.withAlphaComponent(0.92),
                 .paragraphStyle: para
             ]
             let subAttrs: [NSAttributedString.Key: Any] = [
-                .font: NSFont.systemFont(ofSize: max(9, 10 * zoom)),
+                .font: NSFont.systemFont(ofSize: 10.5),
                 .foregroundColor: accent.withAlphaComponent(0.85),
                 .paragraphStyle: para
             ]
-            (item.title as NSString).draw(in: CGRect(x: vr.minX + 8, y: vr.midY - 16, width: vr.width - 16, height: 18), withAttributes: titleAttrs)
-            ("USDZ / SceneKit Ready" as NSString).draw(in: CGRect(x: vr.minX + 8, y: vr.midY + 4, width: vr.width - 16, height: 16), withAttributes: subAttrs)
+            (item.title as NSString).draw(in: CGRect(x: lr.minX + 8, y: lr.midY - 16, width: lr.width - 16, height: 18), withAttributes: titleAttrs)
+            ("USDZ / SceneKit Ready" as NSString).draw(in: CGRect(x: lr.minX + 8, y: lr.midY + 4, width: lr.width - 16, height: 16), withAttributes: subAttrs)
         }
 
-        if isSelected {
-            drawSelectionHandles(for: vr, accent: accent)
+        if item.isLocked {
+            drawSmallPill(text: "🔒", at: CGPoint(x: lr.maxX - 28, y: lr.minY + 6), bg: NSColor.black.withAlphaComponent(0.55), fg: .white)
         }
+
+        NSGraphicsContext.restoreGraphicsState()
     }
 
-    private func drawCardChrome(vr: CGRect, radius: CGFloat, bgHex: String, accent: NSColor, isSelected: Bool) {
-        let path = NSBezierPath(roundedRect: vr, xRadius: radius, yRadius: radius)
+    private func drawCardChrome(lr: CGRect, radius: CGFloat, bgHex: String, accent: NSColor, isSelected: Bool, zoom: CGFloat) {
+        let path = NSBezierPath(roundedRect: lr, xRadius: radius, yRadius: radius)
         AxolotlPalette.nsColor(fromHex: bgHex, alpha: 0.94).setFill()
         path.fill()
         (isSelected ? accent : accent.withAlphaComponent(0.42)).setStroke()
-        path.lineWidth = isSelected ? 2.2 : 1.1
+        path.lineWidth = (isSelected ? 2.2 : 1.1) / max(zoom, 0.35)
         path.stroke()
     }
 
-    private func drawMarkdownCard(item: BoardItem, vr: CGRect, zoom: CGFloat, accent: NSColor) {
+    private func drawMarkdownCard(item: BoardItem, lr: CGRect, accent: NSColor) {
         let pad: CGFloat = 10
-        let titleFont = NSFont.systemFont(ofSize: max(10, min(15, 12.5 * zoom)), weight: .semibold)
-        var y = vr.minY + pad
+        var y = lr.minY + pad
 
         if !item.title.isEmpty {
-            let attrs: [NSAttributedString.Key: Any] = [.font: titleFont, .foregroundColor: accent]
-            (item.title as NSString).draw(in: CGRect(x: vr.minX + pad, y: y, width: vr.width - pad * 2, height: 20), withAttributes: attrs)
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: NSFont.systemFont(ofSize: 13.0, weight: .semibold),
+                .foregroundColor: accent
+            ]
+            (item.title as NSString).draw(in: CGRect(x: lr.minX + pad, y: y, width: lr.width - pad * 2, height: 20), withAttributes: attrs)
             y += 22
         }
 
-        let bodyFontSize = max(9.5, min(14, 11.5 * zoom))
-        let rendered = NSMutableAttributedString()
-        for rawLine in item.textContent.components(separatedBy: .newlines) {
-            let line: String
-            let font: NSFont
-            let color: NSColor
-            if rawLine.hasPrefix("# ") {
-                line = String(rawLine.dropFirst(2))
-                font = NSFont.systemFont(ofSize: bodyFontSize + 2.5, weight: .bold)
-                color = .white
-            } else if rawLine.hasPrefix("## ") {
-                line = String(rawLine.dropFirst(3))
-                font = NSFont.systemFont(ofSize: bodyFontSize + 1.0, weight: .semibold)
-                color = .white.withAlphaComponent(0.95)
-            } else if rawLine.hasPrefix("- ") || rawLine.hasPrefix("* ") {
-                line = "• " + String(rawLine.dropFirst(2))
-                font = NSFont.systemFont(ofSize: bodyFontSize)
-                color = .white.withAlphaComponent(0.86)
-            } else {
-                line = rawLine
-                font = NSFont.systemFont(ofSize: bodyFontSize)
-                color = .white.withAlphaComponent(0.84)
+        let cacheKey = "\(item.id)#\(item.textContent.hashValue)"
+        let rendered: NSAttributedString
+        if let cached = markdownCache[cacheKey] {
+            rendered = cached
+        } else {
+            let bodyFontSize: CGFloat = 11.5
+            let built = NSMutableAttributedString()
+            for rawLine in item.textContent.components(separatedBy: .newlines) {
+                let line: String
+                let font: NSFont
+                let color: NSColor
+                if rawLine.hasPrefix("# ") {
+                    line = String(rawLine.dropFirst(2))
+                    font = NSFont.systemFont(ofSize: bodyFontSize + 2.5, weight: .bold)
+                    color = .white
+                } else if rawLine.hasPrefix("## ") {
+                    line = String(rawLine.dropFirst(3))
+                    font = NSFont.systemFont(ofSize: bodyFontSize + 1.0, weight: .semibold)
+                    color = .white.withAlphaComponent(0.95)
+                } else if rawLine.hasPrefix("- ") || rawLine.hasPrefix("* ") {
+                    line = "• " + String(rawLine.dropFirst(2))
+                    font = NSFont.systemFont(ofSize: bodyFontSize)
+                    color = .white.withAlphaComponent(0.86)
+                } else {
+                    line = rawLine
+                    font = NSFont.systemFont(ofSize: bodyFontSize)
+                    color = .white.withAlphaComponent(0.84)
+                }
+                built.append(NSAttributedString(string: line + "\n", attributes: [.font: font, .foregroundColor: color]))
             }
-            rendered.append(NSAttributedString(string: line + "\n", attributes: [.font: font, .foregroundColor: color]))
+            markdownCache[cacheKey] = built
+            rendered = built
         }
 
-        let bodyRect = CGRect(x: vr.minX + pad, y: y, width: vr.width - pad * 2, height: max(12, vr.maxY - y - pad))
+        let bodyRect = CGRect(x: lr.minX + pad, y: y, width: lr.width - pad * 2, height: max(12, lr.maxY - y - pad))
         rendered.draw(in: bodyRect)
     }
 
-    private func drawCodeCard(item: BoardItem, vr: CGRect, zoom: CGFloat, accent: NSColor) {
+    private func drawCodeCard(item: BoardItem, lr: CGRect, accent: NSColor) {
         let headerH: CGFloat = 28
-        let headerRect = CGRect(x: vr.minX + 1, y: vr.minY + 1, width: vr.width - 2, height: headerH)
+        let headerRect = CGRect(x: lr.minX + 1, y: lr.minY + 1, width: lr.width - 2, height: headerH)
         NSColor.white.withAlphaComponent(0.05).setFill()
         NSBezierPath(rect: headerRect).fill()
 
         let titleAttrs: [NSAttributedString.Key: Any] = [
-            .font: NSFont.systemFont(ofSize: max(9.5, min(13, 11 * zoom)), weight: .semibold),
+            .font: NSFont.systemFont(ofSize: 11.5, weight: .semibold),
             .foregroundColor: NSColor.white.withAlphaComponent(0.9)
         ]
         let headerLabel = item.codeLanguage.isEmpty ? item.title : "\(item.title) · \(item.codeLanguage)"
-        (headerLabel as NSString).draw(in: CGRect(x: vr.minX + 10, y: vr.minY + 7, width: max(20, vr.width - 74), height: 16), withAttributes: titleAttrs)
+        (headerLabel as NSString).draw(in: CGRect(x: lr.minX + 10, y: lr.minY + 7, width: max(20, lr.width - 74), height: 16), withAttributes: titleAttrs)
 
-        if let copyRect = cardActionRects(for: item).primary {
+        if let copyRect = localCardActionRects(for: item).primary {
             drawButtonPill(text: L10n.shared.t("code.copy"), rect: copyRect, tint: accent)
         }
 
-        let codeFont = NSFont.monospacedSystemFont(ofSize: max(9, min(13, 11 * zoom)), weight: .regular)
-        let highlighted = highlightCode(item.textContent, font: codeFont)
-        let bodyRect = CGRect(x: vr.minX + 10, y: vr.minY + headerH + 6, width: vr.width - 20, height: max(10, vr.height - headerH - 14))
+        let cacheKey = "\(item.id)#\(item.textContent.hashValue)"
+        let highlighted: NSAttributedString
+        if let cached = codeHighlightCache[cacheKey] {
+            highlighted = cached
+        } else {
+            let font = NSFont.monospacedSystemFont(ofSize: 11.0, weight: .regular)
+            let built = highlightCode(item.textContent, font: font)
+            codeHighlightCache[cacheKey] = built
+            highlighted = built
+        }
+
+        let bodyRect = CGRect(x: lr.minX + 10, y: lr.minY + headerH + 6, width: lr.width - 20, height: max(10, lr.height - headerH - 14))
         highlighted.draw(in: bodyRect)
     }
 
-    private func drawWebLinkCard(item: BoardItem, vr: CGRect, zoom: CGFloat, accent: NSColor) {
+    private func drawWebLinkCard(item: BoardItem, lr: CGRect, accent: NSColor) {
         let headerH: CGFloat = 34
-        let headerRect = CGRect(x: vr.minX + 1, y: vr.minY + 1, width: vr.width - 2, height: headerH)
+        let headerRect = CGRect(x: lr.minX + 1, y: lr.minY + 1, width: lr.width - 2, height: headerH)
         NSColor.white.withAlphaComponent(0.05).setFill()
         NSBezierPath(rect: headerRect).fill()
 
         let titleAttrs: [NSAttributedString.Key: Any] = [
-            .font: NSFont.systemFont(ofSize: max(10, min(13.5, 11.5 * zoom)), weight: .semibold),
+            .font: NSFont.systemFont(ofSize: 12.0, weight: .semibold),
             .foregroundColor: NSColor.white
         ]
-        (item.title as NSString).draw(in: CGRect(x: vr.minX + 10, y: vr.minY + 9, width: max(20, vr.width - 122), height: 18), withAttributes: titleAttrs)
+        (item.title as NSString).draw(in: CGRect(x: lr.minX + 10, y: lr.minY + 9, width: max(20, lr.width - 122), height: 18), withAttributes: titleAttrs)
 
-        let rects = cardActionRects(for: item)
+        let rects = localCardActionRects(for: item)
         if let embedRect = rects.primary {
             let label = item.isWebEmbedActive ? L10n.shared.t("web.card_mode") : L10n.shared.t("web.embed_mode")
             drawButtonPill(text: label, rect: embedRect, tint: accent)
@@ -1486,11 +2506,11 @@ public final class InfiniteCanvasView: NSView {
 
         if !item.isWebEmbedActive {
             let urlAttrs: [NSAttributedString.Key: Any] = [
-                .font: NSFont.systemFont(ofSize: max(9, min(12, 10.5 * zoom))),
+                .font: NSFont.systemFont(ofSize: 10.5),
                 .foregroundColor: accent.withAlphaComponent(0.9)
             ]
             let displayURL = item.urlString ?? item.textContent
-            (displayURL as NSString).draw(in: CGRect(x: vr.minX + 10, y: vr.minY + headerH + 10, width: vr.width - 20, height: 32), withAttributes: urlAttrs)
+            (displayURL as NSString).draw(in: CGRect(x: lr.minX + 10, y: lr.minY + headerH + 10, width: lr.width - 20, height: 32), withAttributes: urlAttrs)
         }
     }
 
@@ -1500,19 +2520,9 @@ public final class InfiniteCanvasView: NSView {
             .foregroundColor: NSColor(calibratedRed: 0.88, green: 0.91, blue: 0.96, alpha: 1.0)
         ])
         let fullRange = NSRange(location: 0, length: (code as NSString).length)
-
-        let patterns: [(String, NSColor)] = [
-            ("\\b(func|let|var|struct|class|enum|import|return|if|else|for|while|guard|await|async|try|public|private|const|function|export|def|from)\\b", NSColor(calibratedRed: 0.96, green: 0.56, blue: 0.70, alpha: 1.0)),
-            ("\"[^\"\\n]*\"", NSColor(calibratedRed: 0.58, green: 0.88, blue: 0.65, alpha: 1.0)),
-            ("//[^\\n]*", NSColor(calibratedRed: 0.50, green: 0.56, blue: 0.66, alpha: 1.0)),
-            ("\\b[0-9]+(\\.[0-9]+)?\\b", NSColor(calibratedRed: 0.99, green: 0.79, blue: 0.34, alpha: 1.0))
-        ]
-
-        for (pattern, color) in patterns {
-            if let regex = try? NSRegularExpression(pattern: pattern) {
-                for match in regex.matches(in: code, range: fullRange) {
-                    base.addAttribute(.foregroundColor, value: color, range: match.range)
-                }
+        for (regex, color) in Self.codeRegexes {
+            for match in regex.matches(in: code, range: fullRange) {
+                base.addAttribute(.foregroundColor, value: color, range: match.range)
             }
         }
         return base
@@ -1523,6 +2533,15 @@ public final class InfiniteCanvasView: NSView {
         let width = max(1.2, CGFloat(conn.lineWidth) * zoom)
 
         cg.saveGState()
+        if isSelected {
+            cg.setStrokeColor(NSColor.controlAccentColor.withAlphaComponent(0.45).cgColor)
+            cg.setLineWidth(width + 6.0)
+            cg.setLineCap(.round)
+            cg.move(to: a)
+            cg.addLine(to: b)
+            cg.strokePath()
+        }
+
         cg.setStrokeColor((isSelected ? NSColor.white : color).cgColor)
         cg.setLineWidth(isSelected ? width + 1.2 : width)
         cg.setLineCap(.round)
@@ -1560,16 +2579,32 @@ public final class InfiniteCanvasView: NSView {
         cg.fillPath()
     }
 
-    private func drawInkStroke(_ stroke: InkStroke, viewport: CanvasViewport, cg: CGContext) {
+    private func drawInkStroke(_ stroke: InkStroke, viewport: CanvasViewport, isSelected: Bool, cg: CGContext) {
         guard stroke.points.count >= 2 else { return }
         let color = AxolotlPalette.nsColor(fromHex: stroke.colorHex)
         let zoom = CGFloat(viewport.zoom)
 
         cg.saveGState()
-        cg.setStrokeColor(color.cgColor)
         cg.setLineCap(.round)
         cg.setLineJoin(.round)
 
+        if isSelected {
+            cg.setStrokeColor(NSColor.white.withAlphaComponent(0.45).cgColor)
+            for i in 1..<stroke.points.count {
+                let p0 = stroke.points[i - 1]
+                let p1 = stroke.points[i]
+                let v0 = CanvasMath.worldToView(CGPoint(x: p0.x, y: p0.y), viewport: viewport)
+                let v1 = CanvasMath.worldToView(CGPoint(x: p1.x, y: p1.y), viewport: viewport)
+                let avgPressure = (p0.pressure + p1.pressure) / 2.0
+                let w = max(1.0, CGFloat(stroke.baseWidth) * zoom * CGFloat(0.35 + avgPressure * 1.15)) + 5.0
+                cg.setLineWidth(w)
+                cg.move(to: v0)
+                cg.addLine(to: v1)
+                cg.strokePath()
+            }
+        }
+
+        cg.setStrokeColor(color.cgColor)
         for i in 1..<stroke.points.count {
             let p0 = stroke.points[i - 1]
             let p1 = stroke.points[i]
@@ -1585,23 +2620,81 @@ public final class InfiniteCanvasView: NSView {
         cg.restoreGState()
     }
 
-    private func drawSelectionHandles(for vr: CGRect, accent: NSColor) {
-        let size: CGFloat = 8
-        let pts = [
-            CGPoint(x: vr.minX, y: vr.minY),
-            CGPoint(x: vr.maxX, y: vr.minY),
-            CGPoint(x: vr.minX, y: vr.maxY),
-            CGPoint(x: vr.maxX, y: vr.maxY)
-        ]
-        for pt in pts {
-            let r = CGRect(x: pt.x - size / 2, y: pt.y - size / 2, width: size, height: size)
-            NSColor.white.setFill()
-            NSBezierPath(ovalIn: r).fill()
-            accent.setStroke()
-            let p = NSBezierPath(ovalIn: r)
-            p.lineWidth = 1.5
-            p.stroke()
+    private func drawSelectionHandles(for item: BoardItem, cg: CGContext) {
+        guard !item.isLocked else { return }
+        let accent = AxolotlPalette.nsColor(fromHex: item.strokeColorHex)
+        let handles = handleViewPositions(for: item)
+        let byKind = Dictionary(uniqueKeysWithValues: handles.map { ($0.0, $0.1) })
+
+        // Draw rotation stem from top midpoint to rotation knob
+        if let topPt = byKind[.top], let rotPt = byKind[.rotate] {
+            cg.saveGState()
+            cg.setStrokeColor(accent.withAlphaComponent(0.85).cgColor)
+            cg.setLineWidth(1.4)
+            cg.move(to: topPt)
+            cg.addLine(to: rotPt)
+            cg.strokePath()
+            cg.restoreGState()
         }
+
+        for (kind, pt) in handles {
+            switch kind {
+            case .topLeft, .topRight, .bottomLeft, .bottomRight:
+                let sz: CGFloat = 10.0
+                let r = CGRect(x: pt.x - sz / 2, y: pt.y - sz / 2, width: sz, height: sz)
+                NSColor.white.setFill()
+                NSBezierPath(ovalIn: r).fill()
+                accent.setStroke()
+                let p = NSBezierPath(ovalIn: r)
+                p.lineWidth = 1.8
+                p.stroke()
+
+            case .top, .bottom, .left, .right:
+                let sz: CGFloat = 7.5
+                let r = CGRect(x: pt.x - sz / 2, y: pt.y - sz / 2, width: sz, height: sz)
+                NSColor.white.withAlphaComponent(0.92).setFill()
+                NSBezierPath(roundedRect: r, xRadius: 2.5, yRadius: 2.5).fill()
+                accent.setStroke()
+                let p = NSBezierPath(roundedRect: r, xRadius: 2.5, yRadius: 2.5)
+                p.lineWidth = 1.4
+                p.stroke()
+
+            case .rotate:
+                let sz: CGFloat = 13.0
+                let r = CGRect(x: pt.x - sz / 2, y: pt.y - sz / 2, width: sz, height: sz)
+                accent.setFill()
+                NSBezierPath(ovalIn: r).fill()
+                NSColor.white.setStroke()
+                let p = NSBezierPath(ovalIn: r)
+                p.lineWidth = 1.6
+                p.stroke()
+            }
+        }
+    }
+
+    private func drawModalTransformBanner(_ modal: ModalTransformState, cg: CGContext) {
+        let hint = L10n.shared.t("modal.hint")
+        let fullText = "\(modal.liveSummary)   ·   \(hint)"
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.monospacedSystemFont(ofSize: 11.5, weight: .semibold),
+            .foregroundColor: NSColor.white
+        ]
+        let sz = (fullText as NSString).size(withAttributes: attrs)
+        let padX: CGFloat = 14
+        let padY: CGFloat = 7
+        let rect = CGRect(
+            x: (bounds.width - sz.width - padX * 2) / 2.0,
+            y: 54,
+            width: sz.width + padX * 2,
+            height: sz.height + padY * 2
+        )
+        NSColor(calibratedRed: 0.10, green: 0.12, blue: 0.18, alpha: 0.92).setFill()
+        NSBezierPath(roundedRect: rect, xRadius: rect.height / 2, yRadius: rect.height / 2).fill()
+        AxolotlPalette.nsColor(fromHex: "#F48FB1", alpha: 0.85).setStroke()
+        let border = NSBezierPath(roundedRect: rect, xRadius: rect.height / 2, yRadius: rect.height / 2)
+        border.lineWidth = 1.2
+        border.stroke()
+        (fullText as NSString).draw(at: NSPoint(x: rect.minX + padX, y: rect.minY + padY), withAttributes: attrs)
     }
 
     private func drawSmallPill(text: String, at origin: CGPoint, bg: NSColor, fg: NSColor) {
@@ -1635,12 +2728,12 @@ public final class InfiniteCanvasView: NSView {
         (text as NSString).draw(in: CGRect(x: rect.minX, y: rect.midY - sz.height / 2, width: rect.width, height: sz.height), withAttributes: attrs)
     }
 
-    private func shapePath(kind: ShapeKind, rect: CGRect, zoom: CGFloat) -> NSBezierPath {
+    private func shapePath(kind: ShapeKind, rect: CGRect) -> NSBezierPath {
         switch kind {
         case .rectangle:
             return NSBezierPath(rect: rect)
         case .roundedRect:
-            return NSBezierPath(roundedRect: rect, xRadius: min(14, 12 * zoom), yRadius: min(14, 12 * zoom))
+            return NSBezierPath(roundedRect: rect, xRadius: 12.0, yRadius: 12.0)
         case .ellipse:
             return NSBezierPath(ovalIn: rect)
         case .pill:

@@ -14,6 +14,7 @@ public final class AxolotlWindowController: NSWindowController, NSWindowDelegate
     private let topRightHUD: NSHostingView<TopRightModeHUD>
     private let bottomDockHUD: NSHostingView<BottomToolDockHUD>
     private let bottomZoomHUD: NSHostingView<BottomZoomHUD>
+    private let layersPanelHUD: NSHostingView<LayersPanelHUD>
 
     public init(boardController: BoardController) {
         self.boardController = boardController
@@ -22,6 +23,7 @@ public final class AxolotlWindowController: NSWindowController, NSWindowDelegate
         self.topLeftHUD = NSHostingView(rootView: TopLeftProjectHUD(controller: boardController))
         self.topRightHUD = NSHostingView(rootView: TopRightModeHUD(controller: boardController))
         self.bottomDockHUD = NSHostingView(rootView: BottomToolDockHUD(controller: boardController))
+        self.layersPanelHUD = NSHostingView(rootView: LayersPanelHUD(controller: boardController))
 
         let canvas = self.canvasView
         self.bottomZoomHUD = NSHostingView(
@@ -68,18 +70,22 @@ public final class AxolotlWindowController: NSWindowController, NSWindowDelegate
         canvasView.autoresizingMask = [.width, .height]
         container.addSubview(canvasView)
 
-        for hudView in [topLeftHUD, topRightHUD, bottomDockHUD, bottomZoomHUD] as [NSView] {
+        for hudView in [topLeftHUD, topRightHUD, bottomDockHUD, bottomZoomHUD, layersPanelHUD] as [NSView] {
             hudView.translatesAutoresizingMaskIntoConstraints = false
             hudView.wantsLayer = true
             hudView.layer?.backgroundColor = NSColor.clear.cgColor
             container.addSubview(hudView)
         }
+        layersPanelHUD.isHidden = true
 
         // Pin top HUD pills below the transparent titlebar (and below the notch in full-screen)
         // so NSTitlebarContainerView never intercepts clicks on top HUD controls.
         NSLayoutConstraint.activate([
             topLeftHUD.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 14),
             topLeftHUD.topAnchor.constraint(equalTo: container.safeAreaLayoutGuide.topAnchor, constant: 8),
+
+            layersPanelHUD.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 14),
+            layersPanelHUD.topAnchor.constraint(equalTo: topLeftHUD.bottomAnchor, constant: 10),
 
             topRightHUD.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -14),
             topRightHUD.topAnchor.constraint(equalTo: container.safeAreaLayoutGuide.topAnchor, constant: 8),
@@ -95,6 +101,9 @@ public final class AxolotlWindowController: NSWindowController, NSWindowDelegate
 
         boardController.onWindowStyleChanged = { [weak self] in
             self?.applyWindowAppearance()
+        }
+        boardController.onHUDVisibilityChanged = { [weak self] in
+            self?.applyHUDVisibility()
         }
         boardController.onToggleFullScreenRequested = { [weak self] in
             self?.window?.toggleFullScreen(nil)
@@ -125,6 +134,36 @@ public final class AxolotlWindowController: NSWindowController, NSWindowDelegate
         win.backgroundColor = .clear
         win.hasShadow = !isTransparent || !isPureRef
         win.level = isPureRef ? .floating : .normal
+    }
+
+    public func applyHUDVisibility() {
+        let reading = boardController.isReadingMode
+        let navFading = boardController.isNavigatingCanvas
+        let targetAlpha: CGFloat = reading ? 0.0 : (navFading ? 0.14 : 1.0)
+        let primaryHUDs: [NSView] = [topLeftHUD, topRightHUD, bottomDockHUD, bottomZoomHUD]
+
+        if !reading {
+            for v in primaryHUDs { v.isHidden = false }
+            layersPanelHUD.isHidden = !boardController.isLayersPanelOpen
+        }
+
+        NSAnimationContext.runAnimationGroup({ ctx in
+            ctx.duration = navFading ? 0.14 : 0.22
+            for v in primaryHUDs {
+                v.animator().alphaValue = targetAlpha
+            }
+            layersPanelHUD.animator().alphaValue = (reading || !boardController.isLayersPanelOpen) ? 0.0 : targetAlpha
+        }, completionHandler: { [weak self] in
+            Task { @MainActor in
+                guard let self else { return }
+                if self.boardController.isReadingMode {
+                    for v in primaryHUDs { v.isHidden = true }
+                    self.layersPanelHUD.isHidden = true
+                } else {
+                    self.layersPanelHUD.isHidden = !self.boardController.isLayersPanelOpen
+                }
+            }
+        })
     }
 
     public func windowDidEnterFullScreen(_ notification: Notification) {

@@ -87,5 +87,126 @@ final class AxolotlCoreTests: XCTestCase {
         let updatedBoard = try XCTUnwrap(store.loadProject(id: pid))
         XCTAssertEqual(updatedBoard.connections.count, 1)
         XCTAssertEqual(updatedBoard.connections[0].label, "flows to")
+
+        // 5. Verify grid metadata in get_board and gridCell placement in add_item
+        let getResp = try XCTUnwrap(server.handleRawJSON(#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"get_board","arguments":{"projectID":"\#(pid)"}}}"#))
+        XCTAssertTrue(getResp.contains("grid"))
+        XCTAssertTrue(getResp.contains("A1"))
+
+        let gridAddResp = try XCTUnwrap(server.handleRawJSON(#"{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"add_item","arguments":{"projectID":"\#(pid)","kind":"markdown","title":"GridPlaced","gridCell":"C4"}}}"#))
+        XCTAssertTrue(gridAddResp.contains("C4"))
+    }
+
+    func testGridCoordinateMetadataRoundTrip() throws {
+        let pt = try XCTUnwrap(GridCoordinateMetadata.parseCell("C4", cellSize: 160))
+        XCTAssertEqual(pt.x, 320, accuracy: 0.01)
+        XCTAssertEqual(pt.y, 480, accuracy: 0.01)
+
+        let meta = GridCoordinateMetadata.from(rect: CGRect(x: 320, y: 480, width: 300, height: 150), cellSize: 160)
+        XCTAssertEqual(meta.cell, "C4")
+        XCTAssertEqual(meta.col, 2)
+        XCTAssertEqual(meta.row, 3)
+        XCTAssertEqual(meta.colSpan, 2)
+        XCTAssertEqual(meta.rowSpan, 1)
+        XCTAssertEqual(meta.spanLabel, "2x1")
+
+        XCTAssertEqual(GridCoordinateMetadata.columnLabel(for: 26), "AA")
+        let negPt = try XCTUnwrap(GridCoordinateMetadata.parseCell("-B2", cellSize: 100))
+        XCTAssertEqual(negPt.x, -200, accuracy: 0.01)
+        XCTAssertEqual(negPt.y, 100, accuracy: 0.01)
+    }
+
+    func testLayoutEngineAlignPackNormalizeAndRotation() {
+        let a = BoardItem(id: "a", kind: .image, x: 10, y: 20, width: 200, height: 100, title: "Beta")
+        let b = BoardItem(id: "b", kind: .image, x: 300, y: 80, width: 100, height: 200, title: "Alpha")
+        let c = BoardItem(id: "c", kind: .image, x: 120, y: 400, width: 150, height: 150, title: "Gamma")
+
+        let alignedLeft = BoardLayoutEngine.align([a, b, c], alignment: .left)
+        XCTAssertEqual(alignedLeft["a"]?.minX ?? -1, 10, accuracy: 0.01)
+        XCTAssertEqual(alignedLeft["b"]?.minX ?? -1, 10, accuracy: 0.01)
+        XCTAssertEqual(alignedLeft["c"]?.minX ?? -1, 10, accuracy: 0.01)
+
+        let packed = BoardLayoutEngine.arrange([a, b, c], mode: .packOptimal, spacing: 16)
+        XCTAssertEqual(packed.count, 3)
+        // Verify zero overlap among packed items
+        let packedRects = Array(packed.values)
+        for i in 0..<packedRects.count {
+            for j in (i + 1)..<packedRects.count {
+                XCTAssertFalse(packedRects[i].intersects(packedRects[j]))
+            }
+        }
+
+        let sameWidth = BoardLayoutEngine.normalize([a, b], mode: .sameWidth)
+        XCTAssertEqual(sameWidth["a"]?.width ?? 0, 150, accuracy: 0.01)
+        XCTAssertEqual(sameWidth["b"]?.width ?? 0, 150, accuracy: 0.01)
+        XCTAssertEqual(sameWidth["a"]?.height ?? 0, 75, accuracy: 0.01)
+
+        // Rotated item containment check
+        let rotated = BoardItem(id: "r", kind: .shape, x: 0, y: 0, width: 200, height: 60, rotationDegrees: 90)
+        XCTAssertTrue(BoardLayoutEngine.contains(worldPoint: CGPoint(x: 100, y: 110), in: rotated))
+        XCTAssertFalse(BoardLayoutEngine.contains(worldPoint: CGPoint(x: 180, y: 30), in: rotated))
+    }
+
+    @MainActor
+    func testSelectAllIncludesConnectionsAndStrokesPlusGroupingAndZOrder() {
+        let tmpRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("axolotl-ctrl-tests-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tmpRoot) }
+
+        let store = ProjectStore(rootDirectory: tmpRoot)
+        let ctrl = BoardController(store: store, pluginManager: PluginManager(baseDirectory: tmpRoot), isDemoMode: false)
+
+        let i1 = ctrl.addItem(BoardItem(kind: .shape, x: 0, y: 0, width: 100, height: 60, title: "One"))
+        let i2 = ctrl.addItem(BoardItem(kind: .shape, x: 200, y: 0, width: 100, height: 60, title: "Two"))
+        ctrl.addConnection(BoardConnection(fromItemID: i1.id, toItemID: i2.id))
+        ctrl.addStroke(InkStroke(points: [InkPoint(x: 10, y: 10), InkPoint(x: 50, y: 50)]))
+
+        ctrl.selectAll()
+        XCTAssertEqual(ctrl.selectedItemIDs.count, 2)
+        XCTAssertEqual(ctrl.selectedConnectionIDs.count, 1)
+        XCTAssertEqual(ctrl.selectedStrokeIDs.count, 1)
+
+        // Dynamic grouping
+        ctrl.groupSelection(name: "Hero")
+        let groupedIDs = ctrl.expandedGroupIDs(for: i1.id)
+        XCTAssertEqual(groupedIDs, Set([i1.id, i2.id]))
+        ctrl.ungroupSelection()
+        XCTAssertEqual(ctrl.expandedGroupIDs(for: i1.id), Set([i1.id]))
+
+        // Z-order forward/backward
+        ctrl.selectedItemIDs = [i1.id]
+        ctrl.bringSelectionForward()
+        let z1 = ctrl.project.items.first(where: { $0.id == i1.id })?.zIndex ?? 0
+        let z2 = ctrl.project.items.first(where: { $0.id == i2.id })?.zIndex ?? 0
+        XCTAssertGreaterThan(z1, z2)
+
+        // Reading mode
+        ctrl.toggleReadingMode()
+        XCTAssertTrue(ctrl.isReadingMode)
+        ctrl.setReadingMode(false)
+        XCTAssertFalse(ctrl.isReadingMode)
+    }
+
+    func testPluginManagerStarterDiscoveryAndExecution() throws {
+        let tmpRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("axolotl-plugin-tests-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tmpRoot) }
+
+        let pm = PluginManager(baseDirectory: tmpRoot)
+        let dir = pm.installStarterPlugin()
+        XCTAssertNotNil(dir)
+
+        let discovered = pm.discoverPlugins()
+        XCTAssertEqual(discovered.count, 1)
+        let plugin = try XCTUnwrap(discovered.first)
+        let cmd = try XCTUnwrap(plugin.manifest.commands.first)
+
+        var project = BoardProject(name: "TestBoard")
+        project.items.append(BoardItem(kind: .markdown, x: 320, y: 160, width: 200, height: 100, title: "Alpha"))
+
+        let result = pm.execute(plugin: plugin, command: cmd, project: project, selectedItemIDs: [])
+        XCTAssertTrue(result.success)
+        XCTAssertEqual(result.patch?.addItems?.count, 1)
+        XCTAssertEqual(result.patch?.addItems?.first?.gridCell, "A1")
     }
 }
