@@ -2,76 +2,21 @@ import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
-public struct BoardHUDView: View {
+// MARK: - Top-Left Project & Appearance Pill
+
+public struct TopLeftProjectHUD: View {
     @ObservedObject var controller: BoardController
     @ObservedObject var l10n: L10n = .shared
-    let onZoomIn: () -> Void
-    let onZoomOut: () -> Void
-    let onResetZoom: () -> Void
-    let onFitAll: () -> Void
 
     @State private var showProjectSheet = false
     @State private var showAppearanceSheet = false
-    @State private var showPalettePopover = false
-    @State private var showMCPPopover = false
     @State private var newProjectName = ""
 
-    public init(
-        controller: BoardController,
-        onZoomIn: @escaping () -> Void,
-        onZoomOut: @escaping () -> Void,
-        onResetZoom: @escaping () -> Void,
-        onFitAll: @escaping () -> Void
-    ) {
+    public init(controller: BoardController) {
         self.controller = controller
-        self.onZoomIn = onZoomIn
-        self.onZoomOut = onZoomOut
-        self.onResetZoom = onResetZoom
-        self.onFitAll = onFitAll
     }
 
     public var body: some View {
-        ZStack {
-            // Top bar (left: project + appearance + space/PureRef; right: MCP + status)
-            VStack {
-                HStack(spacing: 8) {
-                    projectControlPill
-                    Spacer()
-                    if let msg = controller.statusMessage {
-                        Text(msg)
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
-                            .background(.ultraThinMaterial, in: Capsule())
-                            .overlay(Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.75))
-                    }
-                    modeControlPill
-                }
-                .padding(.horizontal, 14)
-                .padding(.top, 12)
-
-                Spacer()
-
-                // Bottom bar (center: tool dock + color palette; right: zoom)
-                HStack {
-                    Spacer()
-                    toolDockPill
-                    Spacer()
-                }
-                .overlay(alignment: .trailing) {
-                    zoomControlPill
-                        .padding(.trailing, 14)
-                }
-                .padding(.bottom, 14)
-            }
-        }
-        .allowsHitTesting(true)
-    }
-
-    // MARK: - Top Left: Project & Appearance
-
-    private var projectControlPill: some View {
         HStack(spacing: 6) {
             Button {
                 showProjectSheet.toggle()
@@ -89,6 +34,7 @@ public struct BoardHUDView: View {
                 }
                 .padding(.horizontal, 9)
                 .padding(.vertical, 5)
+                .contentShape(Capsule())
             }
             .buttonStyle(.plain)
             .popover(isPresented: $showProjectSheet, arrowEdge: .bottom) {
@@ -103,6 +49,7 @@ public struct BoardHUDView: View {
                 Image(systemName: "slider.horizontal.3")
                     .font(.system(size: 11.5, weight: .medium))
                     .frame(width: 26, height: 24)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .help(l10n.t("hud.appearance"))
@@ -115,188 +62,6 @@ public struct BoardHUDView: View {
         .background(.ultraThinMaterial, in: Capsule())
         .overlay(Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.8))
     }
-
-    // MARK: - Top Right: Fullscreen Space, PureRef Floating, MCP
-
-    private var modeControlPill: some View {
-        HStack(spacing: 4) {
-            Button {
-                controller.toggleFloatingPureRefMode()
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: controller.preferences.isFloatingPureRefMode ? "pin.fill" : "pin")
-                        .font(.system(size: 10.5, weight: .semibold))
-                    Text(l10n.t("hud.pureref_mode"))
-                        .font(.system(size: 10.5, weight: .medium))
-                }
-                .foregroundStyle(controller.preferences.isFloatingPureRefMode ? Color.pink : Color.primary)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4.5)
-                .background(
-                    controller.preferences.isFloatingPureRefMode ? Color.pink.opacity(0.16) : Color.clear,
-                    in: Capsule()
-                )
-            }
-            .buttonStyle(.plain)
-            .help(l10n.t("hud.pureref_tooltip"))
-
-            Button {
-                controller.onToggleFullScreenRequested?()
-            } label: {
-                Image(systemName: controller.isFullScreenSpace ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
-                    .font(.system(size: 11, weight: .medium))
-                    .frame(width: 26, height: 24)
-            }
-            .buttonStyle(.plain)
-            .help(l10n.t("hud.fullscreen_space"))
-
-            Divider().frame(height: 16).opacity(0.35)
-
-            Button {
-                showMCPPopover.toggle()
-            } label: {
-                Text("MCP")
-                    .font(.system(size: 10, weight: .bold).monospaced())
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 4)
-                    .background(Color.primary.opacity(0.08), in: Capsule())
-            }
-            .buttonStyle(.plain)
-            .help(l10n.t("hud.mcp_tooltip"))
-            .popover(isPresented: $showMCPPopover, arrowEdge: .bottom) {
-                mcpPopover
-            }
-        }
-        .padding(.horizontal, 6)
-        .padding(.vertical, 3)
-        .background(.ultraThinMaterial, in: Capsule())
-        .overlay(Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.8))
-    }
-
-    // MARK: - Bottom Center: Tool Dock + Discreet Color Palette
-
-    private var toolDockPill: some View {
-        HStack(spacing: 3) {
-            toolButton(.select, icon: "cursorarrow", tip: l10n.t("tool.select"))
-            toolButton(.hand, icon: "hand.raised", tip: l10n.t("tool.hand"))
-            Divider().frame(height: 18).opacity(0.3).padding(.horizontal, 2)
-            toolButton(.pen, icon: "pencil.tip", tip: l10n.t("tool.pen"))
-            toolButton(.arrow, icon: "arrow.up.right", tip: l10n.t("tool.arrow"))
-            toolButton(.frame, icon: "rectangle.dashed", tip: l10n.t("tool.frame"))
-            toolButton(.shape, icon: "square.on.circle", tip: l10n.t("tool.shape"))
-            toolButton(.markdown, icon: "doc.text", tip: l10n.t("tool.markdown"))
-            toolButton(.code, icon: "chevron.left.forwardslash.chevron.right", tip: l10n.t("tool.code"))
-            toolButton(.webLink, icon: "globe", tip: l10n.t("tool.weblink"))
-
-            Divider().frame(height: 18).opacity(0.3).padding(.horizontal, 2)
-
-            // Discreet Color Palette trigger dot
-            Button {
-                showPalettePopover.toggle()
-            } label: {
-                Circle()
-                    .fill(Color(nsColor: AxolotlPalette.nsColor(fromHex: controller.activeColorHex)))
-                    .frame(width: 16, height: 16)
-                    .overlay(Circle().strokeBorder(Color.white.opacity(0.75), lineWidth: 1.5))
-                    .frame(width: 28, height: 26)
-            }
-            .buttonStyle(.plain)
-            .help(l10n.t("palette.tooltip"))
-            .popover(isPresented: $showPalettePopover, arrowEdge: .top) {
-                colorPalettePopover
-            }
-
-            Divider().frame(height: 18).opacity(0.3).padding(.horizontal, 2)
-
-            Button { controller.undo() } label: {
-                Image(systemName: "arrow.uturn.backward")
-                    .font(.system(size: 11.5, weight: .medium))
-                    .frame(width: 26, height: 26)
-            }
-            .buttonStyle(.plain)
-            .disabled(!controller.canUndo)
-            .opacity(controller.canUndo ? 1.0 : 0.4)
-            .help(l10n.t("action.undo"))
-
-            Button { controller.redo() } label: {
-                Image(systemName: "arrow.uturn.forward")
-                    .font(.system(size: 11.5, weight: .medium))
-                    .frame(width: 26, height: 26)
-            }
-            .buttonStyle(.plain)
-            .disabled(!controller.canRedo)
-            .opacity(controller.canRedo ? 1.0 : 0.4)
-            .help(l10n.t("action.redo"))
-        }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 5)
-        .background(.ultraThinMaterial, in: Capsule())
-        .overlay(Capsule().strokeBorder(Color.white.opacity(0.15), lineWidth: 0.85))
-        .shadow(color: Color.black.opacity(0.28), radius: 12, y: 4)
-    }
-
-    private func toolButton(_ tool: CanvasTool, icon: String, tip: String) -> some View {
-        let selected = controller.activeTool == tool
-        return Button {
-            controller.activeTool = tool
-        } label: {
-            Image(systemName: icon)
-                .font(.system(size: 12, weight: selected ? .semibold : .regular))
-                .foregroundStyle(selected ? Color.white : Color.primary.opacity(0.82))
-                .frame(width: 28, height: 26)
-                .background(
-                    selected ? Color(nsColor: AxolotlPalette.nsColor(fromHex: "#F48FB1")).opacity(0.32) : Color.clear,
-                    in: RoundedRectangle(cornerRadius: 7)
-                )
-        }
-        .buttonStyle(.plain)
-        .help(tip)
-    }
-
-    // MARK: - Bottom Right: Zoom Controls
-
-    private var zoomControlPill: some View {
-        let pct = Int(round(controller.project.viewport.zoom * 100.0))
-        return HStack(spacing: 2) {
-            Button(action: onZoomOut) {
-                Image(systemName: "minus")
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .frame(width: 22, height: 24)
-            }
-            .buttonStyle(.plain)
-
-            Button(action: onResetZoom) {
-                Text("\(pct)%")
-                    .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
-                    .frame(minWidth: 38)
-            }
-            .buttonStyle(.plain)
-            .help(l10n.t("zoom.reset"))
-
-            Button(action: onZoomIn) {
-                Image(systemName: "plus")
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .frame(width: 22, height: 24)
-            }
-            .buttonStyle(.plain)
-
-            Divider().frame(height: 14).opacity(0.3).padding(.horizontal, 2)
-
-            Button(action: onFitAll) {
-                Image(systemName: "viewfinder")
-                    .font(.system(size: 11, weight: .medium))
-                    .frame(width: 24, height: 24)
-            }
-            .buttonStyle(.plain)
-            .help(l10n.t("zoom.fit"))
-        }
-        .padding(.horizontal, 6)
-        .padding(.vertical, 3)
-        .background(.ultraThinMaterial, in: Capsule())
-        .overlay(Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.8))
-    }
-
-    // MARK: - Popovers
 
     private var projectPickerPopover: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -377,7 +142,6 @@ public struct BoardHUDView: View {
             Text(l10n.t("appearance.title"))
                 .font(.system(size: 12.5, weight: .semibold))
 
-            // Background Mode
             Picker("", selection: Binding(
                 get: { controller.project.backgroundMode },
                 set: { mode in
@@ -430,7 +194,6 @@ public struct BoardHUDView: View {
                 .controlSize(.small)
             }
 
-            // Opacity slider (0% = PureRef transparent -> 100% solid)
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
                     Text(l10n.t("appearance.opacity"))
@@ -456,7 +219,6 @@ public struct BoardHUDView: View {
                 )
             }
 
-            // Grid Style
             HStack {
                 Text(l10n.t("appearance.grid"))
                     .font(.system(size: 11))
@@ -499,6 +261,209 @@ public struct BoardHUDView: View {
         }
         .padding(12)
         .frame(width: 280)
+    }
+}
+
+// MARK: - Top-Right Mode, Fullscreen & MCP Pill
+
+public struct TopRightModeHUD: View {
+    @ObservedObject var controller: BoardController
+    @ObservedObject var l10n: L10n = .shared
+
+    @State private var showMCPPopover = false
+
+    public init(controller: BoardController) {
+        self.controller = controller
+    }
+
+    public var body: some View {
+        HStack(spacing: 8) {
+            if let msg = controller.statusMessage {
+                Text(msg)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .overlay(Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.75))
+            }
+
+            HStack(spacing: 4) {
+                Button {
+                    controller.toggleFloatingPureRefMode()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: controller.preferences.isFloatingPureRefMode ? "pin.fill" : "pin")
+                            .font(.system(size: 10.5, weight: .semibold))
+                        Text(l10n.t("hud.pureref_mode"))
+                            .font(.system(size: 10.5, weight: .medium))
+                    }
+                    .foregroundStyle(controller.preferences.isFloatingPureRefMode ? Color.pink : Color.primary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4.5)
+                    .background(
+                        controller.preferences.isFloatingPureRefMode ? Color.pink.opacity(0.16) : Color.clear,
+                        in: Capsule()
+                    )
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .help(l10n.t("hud.pureref_tooltip"))
+
+                Button {
+                    controller.onToggleFullScreenRequested?()
+                } label: {
+                    Image(systemName: controller.isFullScreenSpace ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                        .font(.system(size: 11, weight: .medium))
+                        .frame(width: 26, height: 24)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(l10n.t("hud.fullscreen_space"))
+
+                Divider().frame(height: 16).opacity(0.35)
+
+                Button {
+                    showMCPPopover.toggle()
+                } label: {
+                    Text("MCP")
+                        .font(.system(size: 10, weight: .bold).monospaced())
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 4)
+                        .background(Color.primary.opacity(0.08), in: Capsule())
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .help(l10n.t("hud.mcp_tooltip"))
+                .popover(isPresented: $showMCPPopover, arrowEdge: .bottom) {
+                    mcpPopover
+                }
+            }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 3)
+            .background(.ultraThinMaterial, in: Capsule())
+            .overlay(Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.8))
+        }
+    }
+
+    private var mcpPopover: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(l10n.t("mcp.title"))
+                .font(.system(size: 12.5, weight: .semibold))
+            Text(l10n.t("mcp.subtitle"))
+                .font(.system(size: 10.5))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            Text(controller.mcpConfigSnippet())
+                .font(.system(size: 10, design: .monospaced))
+                .padding(8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.black.opacity(0.28), in: RoundedRectangle(cornerRadius: 7))
+
+            Button(l10n.t("mcp.copy_button")) {
+                controller.copyMCPConfigToClipboard()
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.small)
+            .frame(maxWidth: .infinity)
+        }
+        .padding(12)
+        .frame(width: 320)
+    }
+}
+
+// MARK: - Bottom Center Tool Dock + Discreet Color Palette
+
+public struct BottomToolDockHUD: View {
+    @ObservedObject var controller: BoardController
+    @ObservedObject var l10n: L10n = .shared
+
+    @State private var showPalettePopover = false
+
+    public init(controller: BoardController) {
+        self.controller = controller
+    }
+
+    public var body: some View {
+        HStack(spacing: 3) {
+            toolButton(.select, icon: "cursorarrow", tip: l10n.t("tool.select"))
+            toolButton(.hand, icon: "hand.raised", tip: l10n.t("tool.hand"))
+            Divider().frame(height: 18).opacity(0.3).padding(.horizontal, 2)
+            toolButton(.pen, icon: "pencil.tip", tip: l10n.t("tool.pen"))
+            toolButton(.arrow, icon: "arrow.up.right", tip: l10n.t("tool.arrow"))
+            toolButton(.frame, icon: "rectangle.dashed", tip: l10n.t("tool.frame"))
+            toolButton(.shape, icon: "square.on.circle", tip: l10n.t("tool.shape"))
+            toolButton(.markdown, icon: "doc.text", tip: l10n.t("tool.markdown"))
+            toolButton(.code, icon: "chevron.left.forwardslash.chevron.right", tip: l10n.t("tool.code"))
+            toolButton(.webLink, icon: "globe", tip: l10n.t("tool.weblink"))
+
+            Divider().frame(height: 18).opacity(0.3).padding(.horizontal, 2)
+
+            Button {
+                showPalettePopover.toggle()
+            } label: {
+                Circle()
+                    .fill(Color(nsColor: AxolotlPalette.nsColor(fromHex: controller.activeColorHex)))
+                    .frame(width: 16, height: 16)
+                    .overlay(Circle().strokeBorder(Color.white.opacity(0.75), lineWidth: 1.5))
+                    .frame(width: 28, height: 26)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(l10n.t("palette.tooltip"))
+            .popover(isPresented: $showPalettePopover, arrowEdge: .top) {
+                colorPalettePopover
+            }
+
+            Divider().frame(height: 18).opacity(0.3).padding(.horizontal, 2)
+
+            Button { controller.undo() } label: {
+                Image(systemName: "arrow.uturn.backward")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .frame(width: 26, height: 26)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(!controller.canUndo)
+            .opacity(controller.canUndo ? 1.0 : 0.4)
+            .help(l10n.t("action.undo"))
+
+            Button { controller.redo() } label: {
+                Image(systemName: "arrow.uturn.forward")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .frame(width: 26, height: 26)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(!controller.canRedo)
+            .opacity(controller.canRedo ? 1.0 : 0.4)
+            .help(l10n.t("action.redo"))
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .background(.ultraThinMaterial, in: Capsule())
+        .overlay(Capsule().strokeBorder(Color.white.opacity(0.15), lineWidth: 0.85))
+        .shadow(color: Color.black.opacity(0.28), radius: 12, y: 4)
+    }
+
+    private func toolButton(_ tool: CanvasTool, icon: String, tip: String) -> some View {
+        let selected = controller.activeTool == tool
+        return Button {
+            controller.activeTool = tool
+        } label: {
+            Image(systemName: icon)
+                .font(.system(size: 12, weight: selected ? .semibold : .regular))
+                .foregroundStyle(selected ? Color.white : Color.primary.opacity(0.82))
+                .frame(width: 28, height: 26)
+                .background(
+                    selected ? Color(nsColor: AxolotlPalette.nsColor(fromHex: "#F48FB1")).opacity(0.32) : Color.clear,
+                    in: RoundedRectangle(cornerRadius: 7)
+                )
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(tip)
     }
 
     private var colorPalettePopover: some View {
@@ -564,30 +529,129 @@ public struct BoardHUDView: View {
         .padding(12)
         .frame(width: 230)
     }
+}
 
-    private var mcpPopover: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text(l10n.t("mcp.title"))
-                .font(.system(size: 12.5, weight: .semibold))
-            Text(l10n.t("mcp.subtitle"))
-                .font(.system(size: 10.5))
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+// MARK: - Bottom-Right Zoom Pill
 
-            Text(controller.mcpConfigSnippet())
-                .font(.system(size: 10, design: .monospaced))
-                .padding(8)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color.black.opacity(0.28), in: RoundedRectangle(cornerRadius: 7))
+public struct BottomZoomHUD: View {
+    @ObservedObject var controller: BoardController
+    @ObservedObject var l10n: L10n = .shared
+    let onZoomIn: () -> Void
+    let onZoomOut: () -> Void
+    let onResetZoom: () -> Void
+    let onFitAll: () -> Void
 
-            Button(l10n.t("mcp.copy_button")) {
-                controller.copyMCPConfigToClipboard()
+    public init(
+        controller: BoardController,
+        onZoomIn: @escaping () -> Void,
+        onZoomOut: @escaping () -> Void,
+        onResetZoom: @escaping () -> Void,
+        onFitAll: @escaping () -> Void
+    ) {
+        self.controller = controller
+        self.onZoomIn = onZoomIn
+        self.onZoomOut = onZoomOut
+        self.onResetZoom = onResetZoom
+        self.onFitAll = onFitAll
+    }
+
+    public var body: some View {
+        let pct = Int(round(controller.project.viewport.zoom * 100.0))
+        HStack(spacing: 2) {
+            Button(action: onZoomOut) {
+                Image(systemName: "minus")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .frame(width: 22, height: 24)
+                    .contentShape(Rectangle())
             }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.small)
-            .frame(maxWidth: .infinity)
+            .buttonStyle(.plain)
+
+            Button(action: onResetZoom) {
+                Text("\(pct)%")
+                    .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+                    .frame(minWidth: 38, minHeight: 24)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(l10n.t("zoom.reset"))
+
+            Button(action: onZoomIn) {
+                Image(systemName: "plus")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .frame(width: 22, height: 24)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            Divider().frame(height: 14).opacity(0.3).padding(.horizontal, 2)
+
+            Button(action: onFitAll) {
+                Image(systemName: "viewfinder")
+                    .font(.system(size: 11, weight: .medium))
+                    .frame(width: 24, height: 24)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(l10n.t("zoom.fit"))
         }
-        .padding(12)
-        .frame(width: 320)
+        .padding(.horizontal, 6)
+        .padding(.vertical, 3)
+        .background(.ultraThinMaterial, in: Capsule())
+        .overlay(Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.8))
+    }
+}
+
+// MARK: - Composite HUD (Used for Demo Screenshot Rendering)
+
+public struct BoardHUDView: View {
+    @ObservedObject var controller: BoardController
+    let onZoomIn: () -> Void
+    let onZoomOut: () -> Void
+    let onResetZoom: () -> Void
+    let onFitAll: () -> Void
+
+    public init(
+        controller: BoardController,
+        onZoomIn: @escaping () -> Void,
+        onZoomOut: @escaping () -> Void,
+        onResetZoom: @escaping () -> Void,
+        onFitAll: @escaping () -> Void
+    ) {
+        self.controller = controller
+        self.onZoomIn = onZoomIn
+        self.onZoomOut = onZoomOut
+        self.onResetZoom = onResetZoom
+        self.onFitAll = onFitAll
+    }
+
+    public var body: some View {
+        VStack {
+            HStack {
+                TopLeftProjectHUD(controller: controller)
+                Spacer()
+                TopRightModeHUD(controller: controller)
+            }
+            .padding(.horizontal, 14)
+            .padding(.top, 12)
+
+            Spacer()
+
+            HStack {
+                Spacer()
+                BottomToolDockHUD(controller: controller)
+                Spacer()
+            }
+            .overlay(alignment: .trailing) {
+                BottomZoomHUD(
+                    controller: controller,
+                    onZoomIn: onZoomIn,
+                    onZoomOut: onZoomOut,
+                    onResetZoom: onResetZoom,
+                    onFitAll: onFitAll
+                )
+                .padding(.trailing, 14)
+            }
+            .padding(.bottom, 14)
+        }
     }
 }

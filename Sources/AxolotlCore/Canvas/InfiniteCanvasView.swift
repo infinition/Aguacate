@@ -91,6 +91,7 @@ public final class InfiniteCanvasView: NSView {
     public override var isFlipped: Bool { true }
     public override var acceptsFirstResponder: Bool { true }
     public override var isOpaque: Bool { false }
+    public override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     public override func updateTrackingAreas() {
         super.updateTrackingAreas()
@@ -1216,7 +1217,12 @@ public final class InfiniteCanvasView: NSView {
     private func drawBackdrop(in rect: NSRect, project: BoardProject, cg: CGContext) {
         cg.clear(rect)
         let alpha = CGFloat(project.backgroundOpacity)
-        guard project.backgroundMode != .transparent, alpha > 0.005 else { return }
+        if project.backgroundMode == .transparent || alpha <= 0.005 {
+            // Keep 1/255 alpha so macOS WindowServer still delivers clicks and drops on transparent boards
+            NSColor.black.withAlphaComponent(0.01).setFill()
+            NSBezierPath(rect: rect).fill()
+            return
+        }
 
         let bgColor = AxolotlPalette.nsColor(fromHex: project.backgroundColorHex, alpha: alpha)
         bgColor.setFill()
@@ -1230,7 +1236,7 @@ public final class InfiniteCanvasView: NSView {
             }
             if let img = cachedWallpaperImage {
                 let aspectFill = aspectFillRect(imageSize: img.size, in: rect)
-                img.draw(in: aspectFill, from: .zero, operation: .sourceOver, fraction: alpha)
+                img.draw(in: aspectFill, from: .zero, operation: .sourceOver, fraction: alpha, respectFlipped: true, hints: nil)
             }
         }
     }
@@ -1327,13 +1333,13 @@ public final class InfiniteCanvasView: NSView {
             cardPath.addClip()
             if item.id == hoveredItemID, item.kind == .gif, let gifFrame = hoverGIFFrame {
                 let nsImg = NSImage(cgImage: gifFrame, size: vr.size)
-                nsImg.draw(in: vr, from: .zero, operation: .sourceOver, fraction: 1.0)
+                nsImg.draw(in: vr, from: .zero, operation: .sourceOver, fraction: 1.0, respectFlipped: true, hints: nil)
             } else if let filename = item.mediaAssetFilename {
                 let url = controller.store.assetURL(projectID: controller.project.id, filename: filename)
                 let maxPx = Int(max(vr.width, vr.height) * 2.0)
                 if let img = MediaLoader.shared.loadPreviewImage(url: url, kind: item.kind, maxPixelSize: maxPx) {
                     let drawRect = aspectFillRect(imageSize: img.size, in: vr)
-                    img.draw(in: drawRect, from: .zero, operation: .sourceOver, fraction: 1.0)
+                    img.draw(in: drawRect, from: .zero, operation: .sourceOver, fraction: 1.0, respectFlipped: true, hints: nil)
                 }
             }
             NSGraphicsContext.restoreGraphicsState()

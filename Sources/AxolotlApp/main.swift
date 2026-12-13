@@ -71,8 +71,8 @@ final class AxolotlAppDelegate: NSObject, NSApplicationDelegate {
 
         let editItem = NSMenuItem()
         let editMenu = NSMenu(title: "Edit")
-        editMenu.addItem(withTitle: L10n.shared.t("action.undo"), action: Selector(("undo:")), keyEquivalent: "z")
-        let redoItem = NSMenuItem(title: L10n.shared.t("action.redo"), action: Selector(("redo:")), keyEquivalent: "Z")
+        editMenu.addItem(withTitle: L10n.shared.t("action.undo"), action: #selector(InfiniteCanvasView.undo(_:)), keyEquivalent: "z")
+        let redoItem = NSMenuItem(title: L10n.shared.t("action.redo"), action: #selector(InfiniteCanvasView.redo(_:)), keyEquivalent: "Z")
         redoItem.keyEquivalentModifierMask = [.command, .shift]
         editMenu.addItem(redoItem)
         editMenu.addItem(.separator())

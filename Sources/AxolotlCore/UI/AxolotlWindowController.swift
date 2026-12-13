@@ -3,25 +3,36 @@ import SwiftUI
 
 /// Custom transparent-capable window supporting both native macOS Full-Screen Spaces
 /// and borderless always-on-top PureRef floating mode.
+/// Mounts each floating HUD pill in its own compact NSHostingView so 100% of both the
+/// canvas and the HUD buttons receive native clicks with zero hitTest interference.
 @MainActor
 public final class AxolotlWindowController: NSWindowController, NSWindowDelegate {
     public let boardController: BoardController
     public let canvasView: InfiniteCanvasView
-    private let hudHostingView: NSHostingView<BoardHUDView>
+
+    private let topLeftHUD: NSHostingView<TopLeftProjectHUD>
+    private let topRightHUD: NSHostingView<TopRightModeHUD>
+    private let bottomDockHUD: NSHostingView<BottomToolDockHUD>
+    private let bottomZoomHUD: NSHostingView<BottomZoomHUD>
 
     public init(boardController: BoardController) {
         self.boardController = boardController
         self.canvasView = InfiniteCanvasView(controller: boardController)
 
-        weak var weakCanvas = canvasView
-        let hud = BoardHUDView(
-            controller: boardController,
-            onZoomIn: { weakCanvas?.zoomBy(factor: 1.2) },
-            onZoomOut: { weakCanvas?.zoomBy(factor: 1.0 / 1.2) },
-            onResetZoom: { weakCanvas?.resetZoomTo100() },
-            onFitAll: { weakCanvas?.fitAllContent() }
+        self.topLeftHUD = NSHostingView(rootView: TopLeftProjectHUD(controller: boardController))
+        self.topRightHUD = NSHostingView(rootView: TopRightModeHUD(controller: boardController))
+        self.bottomDockHUD = NSHostingView(rootView: BottomToolDockHUD(controller: boardController))
+
+        let canvas = self.canvasView
+        self.bottomZoomHUD = NSHostingView(
+            rootView: BottomZoomHUD(
+                controller: boardController,
+                onZoomIn: { [weak canvas] in canvas?.zoomBy(factor: 1.2) },
+                onZoomOut: { [weak canvas] in canvas?.zoomBy(factor: 1.0 / 1.2) },
+                onResetZoom: { [weak canvas] in canvas?.resetZoomTo100() },
+                onFitAll: { [weak canvas] in canvas?.fitAllContent() }
+            )
         )
-        self.hudHostingView = PassThroughHostingView(rootView: hud)
 
         let screenFrame = NSScreen.main?.visibleFrame ?? NSRect(x: 100, y: 100, width: 1280, height: 820)
         let initialRect = NSRect(
@@ -57,9 +68,28 @@ public final class AxolotlWindowController: NSWindowController, NSWindowDelegate
         canvasView.autoresizingMask = [.width, .height]
         container.addSubview(canvasView)
 
-        hudHostingView.frame = container.bounds
-        hudHostingView.autoresizingMask = [.width, .height]
-        container.addSubview(hudHostingView)
+        for hudView in [topLeftHUD, topRightHUD, bottomDockHUD, bottomZoomHUD] as [NSView] {
+            hudView.translatesAutoresizingMaskIntoConstraints = false
+            hudView.wantsLayer = true
+            hudView.layer?.backgroundColor = NSColor.clear.cgColor
+            container.addSubview(hudView)
+        }
+
+        // Pin top HUD pills below the transparent titlebar (and below the notch in full-screen)
+        // so NSTitlebarContainerView never intercepts clicks on top HUD controls.
+        NSLayoutConstraint.activate([
+            topLeftHUD.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 14),
+            topLeftHUD.topAnchor.constraint(equalTo: container.safeAreaLayoutGuide.topAnchor, constant: 8),
+
+            topRightHUD.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -14),
+            topRightHUD.topAnchor.constraint(equalTo: container.safeAreaLayoutGuide.topAnchor, constant: 8),
+
+            bottomDockHUD.centerXAnchor.constraint(equalTo: container.centerXAnchor),
+            bottomDockHUD.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -14),
+
+            bottomZoomHUD.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -14),
+            bottomZoomHUD.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -14)
+        ])
 
         win.contentView = container
 
@@ -113,19 +143,5 @@ public final class AxolotlWindowController: NSWindowController, NSWindowDelegate
     public func windowWillClose(_ notification: Notification) {
         canvasView.stopAllHoverPlayback()
         boardController.flushPendingSave()
-    }
-}
-
-/// Hosting view that lets clicks on empty HUD areas pass straight through to the underlying canvas.
-private final class PassThroughHostingView<Content: View>: NSHostingView<Content> {
-    override func hitTest(_ point: NSPoint) -> NSView? {
-        guard let hit = super.hitTest(point) else { return nil }
-        if hit === self {
-            return nil
-        }
-        // Only intercept hits inside the top 58pt or bottom 68pt HUD strips where controls live.
-        let topStrip = point.y >= bounds.height - 58
-        let bottomStrip = point.y <= 68
-        return (topStrip || bottomStrip) ? hit : nil
     }
 }
