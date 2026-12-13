@@ -178,10 +178,19 @@ public final class BoardController: ObservableObject {
     }
 
     public func renameCurrentProject(_ newName: String) {
+        renameProject(id: project.id, newName: newName)
+    }
+
+    public func renameProject(id: String, newName: String) {
         let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        project.name = trimmed
-        scheduleSave()
+        if id == project.id {
+            project.name = trimmed
+            flushPendingSave()
+        } else if var other = store.loadProject(id: id) {
+            other.name = trimmed
+            store.saveProject(other, notifyExternal: false)
+        }
         projects = store.listProjects()
     }
 

@@ -9,6 +9,11 @@
   "project.default_name": "Espace principal",
   "project.new_placeholder": "Nom du projet...",
   "project.create": "Créer",
+  "project.rename": "Renommer le projet",
+  "project.rename_placeholder": "Nom du projet...",
+  "project.delete": "Supprimer",
+  "project.confirm_delete": "Supprimer ce projet ?",
+  "project.cancel": "Annuler",
 
   "hud.appearance": "Fond du projet, opacité et grille",
   "hud.pureref_mode": "Flottant",

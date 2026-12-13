@@ -11,6 +11,9 @@ public struct TopLeftProjectHUD: View {
     @State private var showProjectSheet = false
     @State private var showAppearanceSheet = false
     @State private var newProjectName = ""
+    @State private var renamingProjectID: String?
+    @State private var renameDraft = ""
+    @State private var pendingDeleteProjectID: String?
 
     public init(controller: BoardController) {
         self.controller = controller
@@ -103,47 +106,131 @@ public struct TopLeftProjectHUD: View {
                 VStack(spacing: 4) {
                     ForEach(controller.projects) { p in
                         let isActive = (p.id == controller.project.id)
-                        HStack {
-                            Button {
-                                controller.switchProject(id: p.id)
-                                showProjectSheet = false
-                            } label: {
-                                HStack {
-                                    Image(systemName: isActive ? "checkmark.circle.fill" : "circle")
-                                        .font(.system(size: 11))
-                                        .foregroundStyle(isActive ? Color.pink : Color.secondary)
-                                    Text(p.name)
-                                        .font(.system(size: 12, weight: isActive ? .semibold : .regular))
-                                    Spacer()
-                                    Text("\(p.itemCount)")
-                                        .font(.system(size: 10).monospacedDigit())
-                                        .foregroundStyle(.secondary)
-                                }
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-
-                            if controller.projects.count > 1 {
-                                Button(role: .destructive) {
-                                    controller.deleteProject(id: p.id)
+                        if renamingProjectID == p.id {
+                            HStack(spacing: 5) {
+                                TextField(l10n.t("project.rename_placeholder"), text: $renameDraft)
+                                    .textFieldStyle(.roundedBorder)
+                                    .font(.system(size: 11.5))
+                                    .onSubmit { commitRename(projectID: p.id) }
+                                Button {
+                                    commitRename(projectID: p.id)
                                 } label: {
-                                    Image(systemName: "trash")
-                                        .font(.system(size: 10.5))
+                                    Image(systemName: "checkmark")
+                                        .font(.system(size: 10.5, weight: .semibold))
+                                        .foregroundStyle(Color.green)
+                                        .frame(width: 20, height: 20)
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                Button {
+                                    renamingProjectID = nil
+                                } label: {
+                                    Image(systemName: "xmark")
+                                        .font(.system(size: 10.5, weight: .semibold))
                                         .foregroundStyle(.secondary)
+                                        .frame(width: 20, height: 20)
+                                        .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
                             }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 5)
+                            .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
+                        } else if pendingDeleteProjectID == p.id {
+                            HStack(spacing: 6) {
+                                Text(l10n.t("project.confirm_delete"))
+                                    .font(.system(size: 11, weight: .medium))
+                                    .foregroundStyle(.red)
+                                    .lineLimit(1)
+                                Spacer()
+                                Button(l10n.t("project.cancel")) {
+                                    pendingDeleteProjectID = nil
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.mini)
+                                Button(l10n.t("project.delete")) {
+                                    controller.deleteProject(id: p.id)
+                                    pendingDeleteProjectID = nil
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .tint(.red)
+                                .controlSize(.mini)
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 5)
+                            .background(Color.red.opacity(0.12), in: RoundedRectangle(cornerRadius: 6))
+                        } else {
+                            HStack(spacing: 5) {
+                                Button {
+                                    controller.switchProject(id: p.id)
+                                    renamingProjectID = nil
+                                    pendingDeleteProjectID = nil
+                                    showProjectSheet = false
+                                } label: {
+                                    HStack {
+                                        Image(systemName: isActive ? "checkmark.circle.fill" : "circle")
+                                            .font(.system(size: 11))
+                                            .foregroundStyle(isActive ? Color.pink : Color.secondary)
+                                        Text(p.name)
+                                            .font(.system(size: 12, weight: isActive ? .semibold : .regular))
+                                            .lineLimit(1)
+                                        Spacer()
+                                        Text("\(p.itemCount)")
+                                            .font(.system(size: 10).monospacedDigit())
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+
+                                Button {
+                                    pendingDeleteProjectID = nil
+                                    renameDraft = p.name
+                                    renamingProjectID = p.id
+                                } label: {
+                                    Image(systemName: "pencil")
+                                        .font(.system(size: 10.5))
+                                        .foregroundStyle(.secondary)
+                                        .frame(width: 20, height: 20)
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .help(l10n.t("project.rename"))
+
+                                if controller.projects.count > 1 {
+                                    Button {
+                                        renamingProjectID = nil
+                                        pendingDeleteProjectID = p.id
+                                    } label: {
+                                        Image(systemName: "trash")
+                                            .font(.system(size: 10.5))
+                                            .foregroundStyle(.secondary)
+                                            .frame(width: 20, height: 20)
+                                            .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .help(l10n.t("project.delete"))
+                                }
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 5)
+                            .background(isActive ? Color.primary.opacity(0.08) : Color.clear, in: RoundedRectangle(cornerRadius: 6))
                         }
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 5)
-                        .background(isActive ? Color.primary.opacity(0.08) : Color.clear, in: RoundedRectangle(cornerRadius: 6))
                     }
                 }
             }
-            .frame(maxHeight: 200)
+            .frame(maxHeight: 220)
         }
         .padding(12)
-        .frame(width: 268)
+        .frame(width: 296)
+    }
+
+    private func commitRename(projectID: String) {
+        let trimmed = renameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty {
+            controller.renameProject(id: projectID, newName: trimmed)
+        }
+        renamingProjectID = nil
     }
 
     private func createProjectFromField() {
