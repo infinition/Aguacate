@@ -73,7 +73,8 @@ public final class InfiniteCanvasView: NSView {
         case marquee(startWorld: CGPoint, currentWorld: CGPoint)
         case drawingArrow(fromItemID: String?, fromAnchor: ConnectionAnchor, startWorld: CGPoint, currentWorld: CGPoint)
         case reconnectingArrow(connID: String, isStartEnd: Bool, didRecordUndo: Bool)
-        case drawingInk(points: [InkPoint])
+        case drawingInk(points: [InkPoint], cursorWorld: CGPoint)
+        case erasing(didRecordUndo: Bool)
         case creatingBox(kind: BoardItemKind, startWorld: CGPoint, currentWorld: CGPoint)
     }
 
@@ -103,6 +104,7 @@ public final class InfiniteCanvasView: NSView {
         var invalidated: Bool = false
     }
     private var tapTracker: TrackpadTapTracker?
+    private var pendingTapGestureWork: DispatchWorkItem?
 
     // Hover media playback (strictly one active player at a time, zero idle CPU)
     private var hoveredItemID: String?
@@ -400,26 +402,46 @@ public final class InfiniteCanvasView: NSView {
         guard remaining.isEmpty else { return }
         tapTracker = nil
 
+        guard controller.preferences.procreateTapGesturesEnabled else { return }
         let duration = event.timestamp - tracker.startTime
-        guard !tracker.invalidated, duration >= 0.015, duration <= 0.28, inlineEditorContainer == nil else {
+        guard !tracker.invalidated, duration >= 0.015, duration <= 0.25, inlineEditorContainer == nil, !controller.isQuickEditorOpen else {
             return
         }
 
-        if tracker.maxTouchCount == 2 {
-            if controller.canUndo {
-                controller.undo()
-                controller.showTemporaryStatus(L10n.shared.t("gesture.undo_tap"))
-            }
-        } else if tracker.maxTouchCount == 3 {
-            if controller.canRedo {
-                controller.redo()
-                controller.showTemporaryStatus(L10n.shared.t("gesture.redo_tap"))
+        // Delay briefly (75ms) so macOS 2-finger secondary click (`rightMouseDown` / `menu(for:)`)
+        // cancels the tap gesture cleanly with zero conflict.
+        let fingerCount = tracker.maxTouchCount
+        pendingTapGestureWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            Task { @MainActor in
+                guard let self else { return }
+                if fingerCount == 2 {
+                    if self.controller.canUndo {
+                        self.controller.undo()
+                        self.controller.showTemporaryStatus(L10n.shared.t("gesture.undo_tap"))
+                    }
+                } else if fingerCount == 3 {
+                    if self.controller.canRedo {
+                        self.controller.redo()
+                        self.controller.showTemporaryStatus(L10n.shared.t("gesture.redo_tap"))
+                    }
+                }
             }
         }
+        pendingTapGestureWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.075, execute: work)
+    }
+
+    private func cancelPendingTapGesture() {
+        tapTracker?.invalidated = true
+        pendingTapGestureWork?.cancel()
+        pendingTapGestureWork = nil
     }
 
     public override func touchesCancelled(with event: NSEvent) {
         tapTracker = nil
+        pendingTapGestureWork?.cancel()
+        pendingTapGestureWork = nil
     }
 
     public override func magnify(with event: NSEvent) {
@@ -651,6 +673,7 @@ public final class InfiniteCanvasView: NSView {
             case "v": controller.activeTool = .select; return
             case "h": controller.activeTool = .hand; return
             case "p": controller.activeTool = .pen; return
+            case "e": controller.activeTool = .eraser; return
             case "a": controller.activeTool = .arrow; return
             case "f": controller.activeTool = .frame; return
             case "o": controller.activeTool = .shape; return
@@ -1153,6 +1176,7 @@ public final class InfiniteCanvasView: NSView {
     // MARK: - PureRef-Style Right-Click Context Menu
 
     public override func menu(for event: NSEvent) -> NSMenu? {
+        cancelPendingTapGesture()
         if modalTransform != nil {
             cancelModalTransform()
             return nil
@@ -1434,6 +1458,11 @@ public final class InfiniteCanvasView: NSView {
             needsDisplay = true
         }
 
+        // Repaint cursor ring when Eraser or Lazy Mouse Pen is active
+        if controller.activeTool == .eraser || (controller.activeTool == .pen && controller.preferences.lazyMouseEnabled) {
+            needsDisplay = true
+        }
+
         updateCursor(atViewPoint: viewPt)
         updateHoverMediaTarget(atWorldPoint: worldPt)
     }
@@ -1443,11 +1472,17 @@ public final class InfiniteCanvasView: NSView {
     }
 
     public override func rightMouseDown(with event: NSEvent) {
+        cancelPendingTapGesture()
         if modalTransform != nil {
             cancelModalTransform()
             return
         }
         super.rightMouseDown(with: event)
+    }
+
+    public override func rightMouseUp(with event: NSEvent) {
+        cancelPendingTapGesture()
+        super.rightMouseUp(with: event)
     }
 
     public override func otherMouseDown(with event: NSEvent) {
@@ -1475,7 +1510,7 @@ public final class InfiniteCanvasView: NSView {
     }
 
     public override func mouseDown(with event: NSEvent) {
-        tapTracker?.invalidated = true
+        cancelPendingTapGesture()
         window?.makeFirstResponder(self)
 
         // Interactive Crop Mode click handling
@@ -1535,7 +1570,18 @@ public final class InfiniteCanvasView: NSView {
 
         if controller.activeTool == .pen {
             let p = Double(event.pressure > 0.01 ? event.pressure : 0.5)
-            dragMode = .drawingInk(points: [InkPoint(x: Double(worldPt.x), y: Double(worldPt.y), pressure: p)])
+            dragMode = .drawingInk(
+                points: [InkPoint(x: Double(worldPt.x), y: Double(worldPt.y), pressure: p)],
+                cursorWorld: worldPt
+            )
+            needsDisplay = true
+            return
+        }
+
+        if controller.activeTool == .eraser {
+            let worldR = CGFloat(controller.preferences.eraserRadius) / max(CGFloat(controller.project.viewport.zoom), 0.25)
+            let hit = controller.eraseStrokes(atWorldPoint: worldPt, worldRadius: worldR, recordUndo: true)
+            dragMode = .erasing(didRecordUndo: hit)
             needsDisplay = true
             return
         }
@@ -1631,7 +1677,7 @@ public final class InfiniteCanvasView: NSView {
             controller.activeTool = .select
             beginInlineEditing(item: created)
             return
-        case .select, .hand, .pen, .arrow:
+        case .select, .hand, .pen, .eraser, .arrow:
             break
         }
 
@@ -1935,16 +1981,40 @@ public final class InfiniteCanvasView: NSView {
             }
             needsDisplay = true
 
-        case .drawingInk(var points):
+        case .drawingInk(var points, _):
             let p = Double(event.pressure > 0.01 ? event.pressure : 0.5)
             if let last = points.last {
-                let dist = hypot(Double(worldPt.x) - last.x, Double(worldPt.y) - last.y)
-                if dist >= 1.5 / max(controller.project.viewport.zoom, 0.25) {
-                    points.append(InkPoint(x: Double(worldPt.x), y: Double(worldPt.y), pressure: p))
-                    dragMode = .drawingInk(points: points)
+                if controller.preferences.lazyMouseEnabled {
+                    // ZBrush / Procreate-style Lazy Mouse stabilizer: ink nib trails cursor at fixed radius
+                    let lazyWorldR = controller.preferences.lazyMouseRadius / max(controller.project.viewport.zoom, 0.25)
+                    let dx = Double(worldPt.x) - last.x
+                    let dy = Double(worldPt.y) - last.y
+                    let dist = hypot(dx, dy)
+                    if dist > lazyWorldR {
+                        let step = dist - lazyWorldR
+                        let nx = last.x + (dx / dist) * step
+                        let ny = last.y + (dy / dist) * step
+                        points.append(InkPoint(x: nx, y: ny, pressure: p))
+                    }
+                    dragMode = .drawingInk(points: points, cursorWorld: worldPt)
                     needsDisplay = true
+                } else {
+                    let dist = hypot(Double(worldPt.x) - last.x, Double(worldPt.y) - last.y)
+                    if dist >= 1.5 / max(controller.project.viewport.zoom, 0.25) {
+                        points.append(InkPoint(x: Double(worldPt.x), y: Double(worldPt.y), pressure: p))
+                        dragMode = .drawingInk(points: points, cursorWorld: worldPt)
+                        needsDisplay = true
+                    }
                 }
             }
+
+        case .erasing(let didRecordUndo):
+            let worldR = CGFloat(controller.preferences.eraserRadius) / max(CGFloat(controller.project.viewport.zoom), 0.25)
+            let hit = controller.eraseStrokes(atWorldPoint: worldPt, worldRadius: worldR, recordUndo: !didRecordUndo)
+            if hit && !didRecordUndo {
+                dragMode = .erasing(didRecordUndo: true)
+            }
+            needsDisplay = true
 
         case .creatingBox(let kind, let startWorld, _):
             dragMode = .creatingBox(kind: kind, startWorld: startWorld, currentWorld: worldPt)
@@ -2015,8 +2085,10 @@ public final class InfiniteCanvasView: NSView {
                     colorHex: controller.activeColorHex,
                     lineWidth: max(1.5, min(controller.activeStrokeWidth, 12.0)),
                     style: controller.activeConnectionStyle,
+                    dashSpacing: controller.activeDashSpacing,
                     curveStyle: controller.activeConnectionCurve,
                     sketchStyle: controller.activeSketchStyle,
+                    labelPlacement: controller.activeArrowLabelPlacement,
                     hasEndArrow: controller.activeEndHead != .none,
                     hasStartArrow: controller.activeStartHead != .none,
                     startHead: controller.activeStartHead,
@@ -2026,7 +2098,7 @@ public final class InfiniteCanvasView: NSView {
             }
             controller.activeTool = .select
 
-        case .drawingInk(let points):
+        case .drawingInk(let points, _):
             if points.count >= 2 {
                 let stroke = InkStroke(
                     points: points,
@@ -2034,6 +2106,11 @@ public final class InfiniteCanvasView: NSView {
                     baseWidth: controller.activeStrokeWidth
                 )
                 controller.addStroke(stroke)
+            }
+
+        case .erasing(let didRecordUndo):
+            if didRecordUndo {
+                controller.scheduleSave()
             }
 
         case .creatingBox(let kind, let startWorld, _):
@@ -2056,7 +2133,11 @@ public final class InfiniteCanvasView: NSView {
                 strokeColorHex: controller.activeColorHex,
                 sketchStyle: controller.activeSketchStyle,
                 title: kind == .frame ? L10n.shared.t("item.frame_default_title") : L10n.shared.t("item.shape_default_title"),
-                shapeKind: controller.activeShapeKind
+                shapeKind: controller.activeShapeKind,
+                strokeWidth: controller.activeStrokeWidth,
+                titleAlignment: kind == .shape ? .center : controller.activeTitleAlignment,
+                borderStyle: controller.activeBorderStyle,
+                dashSpacing: controller.activeDashSpacing
             )
             _ = controller.addItem(item)
             controller.activeTool = .select
@@ -2830,11 +2911,27 @@ public final class InfiniteCanvasView: NSView {
             drawMagneticAnchors(for: item, activeSnap: activeArrowSnap, viewport: vp, cg: cg)
         }
 
-        // 7. Active Drag Previews
+        // 7. Active Drag Previews + Lazy Mouse Guide + Eraser Ring
         switch dragMode {
-        case .drawingInk(let points):
+        case .drawingInk(let points, let cursorWorld):
             let preview = InkStroke(points: points, colorHex: controller.activeColorHex, baseWidth: controller.activeStrokeWidth)
             drawInkStroke(preview, viewport: vp, isSelected: false, cg: cg)
+            if controller.preferences.lazyMouseEnabled, let nib = points.last {
+                let nibView = CanvasMath.worldToView(CGPoint(x: nib.x, y: nib.y), viewport: vp)
+                let curView = CanvasMath.worldToView(cursorWorld, viewport: vp)
+                let lazyR = CGFloat(controller.preferences.lazyMouseRadius)
+                cg.saveGState()
+                cg.setStrokeColor(AxolotlPalette.nsColor(fromHex: "#F48FB1", alpha: 0.78).cgColor)
+                cg.setLineWidth(1.2)
+                cg.setLineDash(phase: 0, lengths: [4, 3])
+                cg.move(to: nibView)
+                cg.addLine(to: curView)
+                cg.strokePath()
+                cg.setLineDash(phase: 0, lengths: [])
+                cg.setStrokeColor(NSColor.white.withAlphaComponent(0.35).cgColor)
+                cg.strokeEllipse(in: CGRect(x: curView.x - lazyR, y: curView.y - lazyR, width: lazyR * 2, height: lazyR * 2))
+                cg.restoreGState()
+            }
         case .drawingArrow(let fromID, let fromAnchor, let startW, let curW):
             let temp = BoardConnection(
                 fromItemID: fromID,
@@ -2875,7 +2972,26 @@ public final class InfiniteCanvasView: NSView {
             break
         }
 
-        // 8. Interactive Crop Overlay, Live Rotation Badge, or Blender Modal Transform HUD Pill
+        // 8. Eraser Cursor Ring / Lazy Mouse Idle Ring / Interactive Crop / Badges
+        if controller.activeTool == .eraser && bounds.contains(lastMouseViewPoint) {
+            let r = CGFloat(controller.preferences.eraserRadius)
+            let ringRect = CGRect(x: lastMouseViewPoint.x - r, y: lastMouseViewPoint.y - r, width: r * 2, height: r * 2)
+            NSColor.white.withAlphaComponent(0.10).setFill()
+            NSBezierPath(ovalIn: ringRect).fill()
+            NSColor.white.withAlphaComponent(0.75).setStroke()
+            let p = NSBezierPath(ovalIn: ringRect)
+            p.lineWidth = 1.4
+            p.stroke()
+        } else if controller.activeTool == .pen && controller.preferences.lazyMouseEnabled,
+                  case .none = dragMode, bounds.contains(lastMouseViewPoint) {
+            let r = CGFloat(controller.preferences.lazyMouseRadius)
+            let ringRect = CGRect(x: lastMouseViewPoint.x - r, y: lastMouseViewPoint.y - r, width: r * 2, height: r * 2)
+            AxolotlPalette.nsColor(fromHex: "#F48FB1", alpha: 0.45).setStroke()
+            let p = NSBezierPath(ovalIn: ringRect)
+            p.lineWidth = 1.1
+            p.stroke()
+        }
+
         if let session = cropSession {
             drawCropSessionOverlay(session, viewport: vp, cg: cg)
         }
@@ -3097,6 +3213,8 @@ public final class InfiniteCanvasView: NSView {
                 color: accent.withAlphaComponent(isSelected ? 0.95 : 0.65),
                 lineWidth: strokeW,
                 style: item.sketchStyle,
+                borderStyle: item.borderStyle,
+                dashSpacing: CGFloat(item.dashSpacing),
                 seedKey: item.id,
                 rect: lr,
                 shapeKind: .roundedRect,
@@ -3105,11 +3223,14 @@ public final class InfiniteCanvasView: NSView {
 
             if !item.title.isEmpty {
                 let titleSize = CGFloat(item.fontSize ?? 13.0)
+                let para = paragraphStyle(for: item.titleAlignment)
                 let attrs: [NSAttributedString.Key: Any] = [
                     .font: NSFont.systemFont(ofSize: titleSize, weight: .semibold),
-                    .foregroundColor: accent.withAlphaComponent(0.95)
+                    .foregroundColor: accent.withAlphaComponent(0.95),
+                    .paragraphStyle: para
                 ]
-                (item.title as NSString).draw(at: NSPoint(x: lr.minX + 10, y: lr.minY + 8), withAttributes: attrs)
+                let titleRect = CGRect(x: lr.minX + 12, y: lr.minY + 8, width: max(20, lr.width - 24), height: titleSize + 8)
+                (item.title as NSString).draw(in: titleRect, withAttributes: attrs)
             }
 
         case .shape:
@@ -3122,6 +3243,8 @@ public final class InfiniteCanvasView: NSView {
                 color: accent.withAlphaComponent(isSelected ? 1.0 : 0.85),
                 lineWidth: strokeW,
                 style: item.sketchStyle,
+                borderStyle: item.borderStyle,
+                dashSpacing: CGFloat(item.dashSpacing),
                 seedKey: item.id,
                 rect: lr,
                 shapeKind: item.shapeKind,
@@ -3129,8 +3252,7 @@ public final class InfiniteCanvasView: NSView {
             )
 
             if !item.title.isEmpty {
-                let para = NSMutableParagraphStyle()
-                para.alignment = .center
+                let para = paragraphStyle(for: item.titleAlignment)
                 let titleSize = CGFloat(item.fontSize ?? 13.0)
                 let attrs: [NSAttributedString.Key: Any] = [
                     .font: NSFont.systemFont(ofSize: titleSize, weight: .semibold),
@@ -3138,7 +3260,7 @@ public final class InfiniteCanvasView: NSView {
                     .paragraphStyle: para
                 ]
                 let textSize = (item.title as NSString).size(withAttributes: attrs)
-                let textRect = CGRect(x: lr.minX + 8, y: lr.midY - textSize.height / 2.0, width: lr.width - 16, height: textSize.height + 2)
+                let textRect = CGRect(x: lr.minX + 10, y: lr.midY - textSize.height / 2.0, width: max(20, lr.width - 20), height: textSize.height + 4)
                 (item.title as NSString).draw(in: textRect, withAttributes: attrs)
             }
 
@@ -3196,7 +3318,8 @@ public final class InfiniteCanvasView: NSView {
             let ptSize = CGFloat(item.fontSize ?? 16.0)
             let attrs: [NSAttributedString.Key: Any] = [
                 .font: NSFont.systemFont(ofSize: ptSize, weight: .medium),
-                .foregroundColor: textCol
+                .foregroundColor: textCol,
+                .paragraphStyle: paragraphStyle(for: item.titleAlignment)
             ]
             let textRect = lr.insetBy(dx: 4, dy: 4)
             (content as NSString).draw(in: textRect, withAttributes: attrs)
@@ -3437,8 +3560,10 @@ public final class InfiniteCanvasView: NSView {
 
         cg.setStrokeColor(strokeCol.cgColor)
         cg.setLineWidth(isSelected ? width + 1.1 : width)
+        let dashGap = max(3.0, CGFloat(conn.dashSpacing)) * zoom
+        let dashOn = max(4.0, dashGap * 1.15)
         if conn.style == .dashed {
-            cg.setLineDash(phase: 0, lengths: [7 * zoom, 5 * zoom])
+            cg.setLineDash(phase: 0, lengths: [dashOn, dashGap])
         }
         if conn.sketchStyle == .clean {
             tracePath()
@@ -3446,8 +3571,8 @@ public final class InfiniteCanvasView: NSView {
         } else {
             let sampledWorld = sampledConnectionPolyline(geom: geom, curveStyle: conn.curveStyle)
             let sampledView = sampledWorld.map { CanvasMath.worldToView($0, viewport: viewport) }
-            let amp: CGFloat = (conn.sketchStyle == .rough ? 3.2 : 1.5) * max(zoom, 0.5)
-            drawSketchyPolyline(sampledView, seedKey: conn.id, amplitude: amp, passes: 2, cg: cg)
+            let amp: CGFloat = (conn.sketchStyle == .rough ? 2.4 : 1.1) * max(zoom, 0.5)
+            drawStylizedOrganicPolyline(sampledView, seedKey: conn.id, baseWidth: isSelected ? width + 1.1 : width, amplitude: amp, rough: conn.sketchStyle == .rough, cg: cg)
         }
         cg.setLineDash(phase: 0, lengths: [])
 
@@ -3489,18 +3614,106 @@ public final class InfiniteCanvasView: NSView {
         }
 
         if !conn.label.isEmpty {
-            let mid: CGPoint
-            if conn.curveStyle == .curved {
-                // Exact cubic Bezier midpoint at t = 0.5
-                mid = CGPoint(
-                    x: 0.125 * va.x + 0.375 * vc1.x + 0.375 * vc2.x + 0.125 * vb.x,
-                    y: 0.125 * va.y + 0.375 * vc1.y + 0.375 * vc2.y + 0.125 * vb.y
-                )
-            } else {
-                mid = CGPoint(x: (va.x + vb.x) / 2.0, y: (va.y + vb.y) / 2.0)
-            }
-            drawSmallPill(text: conn.label, at: CGPoint(x: mid.x - 24, y: mid.y - 10), bg: NSColor(calibratedRed: 0.11, green: 0.13, blue: 0.18, alpha: 0.92), fg: color)
+            let (mid, tangentAngle) = arrowLabelMidpointAndAngle(
+                curveStyle: conn.curveStyle,
+                va: va,
+                vb: vb,
+                vc1: vc1,
+                vc2: vc2,
+                elbowView: elbowView
+            )
+            drawArrowLabel(
+                conn.label,
+                at: mid,
+                tangentAngle: tangentAngle,
+                placement: conn.labelPlacement,
+                color: color,
+                zoom: zoom,
+                cg: cg
+            )
         }
+    }
+
+    private func arrowLabelMidpointAndAngle(
+        curveStyle: ConnectionCurveStyle,
+        va: CGPoint,
+        vb: CGPoint,
+        vc1: CGPoint,
+        vc2: CGPoint,
+        elbowView: [CGPoint]
+    ) -> (point: CGPoint, angle: CGFloat) {
+        switch curveStyle {
+        case .curved:
+            // Cubic Bezier position and exact derivative tangent at t = 0.5
+            let mid = CGPoint(
+                x: 0.125 * va.x + 0.375 * vc1.x + 0.375 * vc2.x + 0.125 * vb.x,
+                y: 0.125 * va.y + 0.375 * vc1.y + 0.375 * vc2.y + 0.125 * vb.y
+            )
+            let dx = 0.75 * (vc1.x - va.x) + 1.5 * (vc2.x - vc1.x) + 0.75 * (vb.x - vc2.x)
+            let dy = 0.75 * (vc1.y - va.y) + 1.5 * (vc2.y - vc1.y) + 0.75 * (vb.y - vc2.y)
+            return (mid, atan2(dy, dx))
+        case .elbow:
+            if elbowView.count >= 4 {
+                let p1 = elbowView[1]
+                let p2 = elbowView[2]
+                return (CGPoint(x: (p1.x + p2.x) / 2.0, y: (p1.y + p2.y) / 2.0), atan2(p2.y - p1.y, p2.x - p1.x))
+            }
+            return (CGPoint(x: (va.x + vb.x) / 2.0, y: (va.y + vb.y) / 2.0), atan2(vb.y - va.y, vb.x - va.x))
+        case .straight:
+            return (CGPoint(x: (va.x + vb.x) / 2.0, y: (va.y + vb.y) / 2.0), atan2(vb.y - va.y, vb.x - va.x))
+        }
+    }
+
+    private func drawArrowLabel(
+        _ text: String,
+        at mid: CGPoint,
+        tangentAngle: CGFloat,
+        placement: ArrowLabelPlacement,
+        color: NSColor,
+        zoom: CGFloat,
+        cg: CGContext
+    ) {
+        let fontSize = max(9.5, min(14.0, 11.0 * zoom))
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: fontSize, weight: .semibold),
+            .foregroundColor: color
+        ]
+        let sz = (text as NSString).size(withAttributes: attrs)
+
+        if placement == .pill {
+            let rect = CGRect(x: mid.x - sz.width / 2 - 6, y: mid.y - sz.height / 2 - 3, width: sz.width + 12, height: sz.height + 6)
+            NSColor(calibratedRed: 0.10, green: 0.12, blue: 0.17, alpha: 0.92).setFill()
+            NSBezierPath(roundedRect: rect, xRadius: rect.height / 2, yRadius: rect.height / 2).fill()
+            (text as NSString).draw(at: NSPoint(x: rect.minX + 6, y: rect.minY + 3), withAttributes: attrs)
+            return
+        }
+
+        // Keep rotated label upright in [-90°...+90°] so text is never upside down
+        var angle = tangentAngle
+        if angle > .pi / 2 { angle -= .pi }
+        if angle < -.pi / 2 { angle += .pi }
+
+        NSGraphicsContext.saveGraphicsState()
+        cg.translateBy(x: mid.x, y: mid.y)
+        cg.rotate(by: angle)
+        let yOffset: CGFloat = (placement == .abovePath) ? -(sz.height + 5.0) : -(sz.height / 2.0)
+        if placement == .alongPath {
+            let bgRect = CGRect(x: -sz.width / 2 - 5, y: yOffset - 2, width: sz.width + 10, height: sz.height + 4)
+            NSColor(calibratedRed: 0.08, green: 0.10, blue: 0.14, alpha: 0.86).setFill()
+            NSBezierPath(roundedRect: bgRect, xRadius: 4, yRadius: 4).fill()
+        }
+        (text as NSString).draw(at: NSPoint(x: -sz.width / 2.0, y: yOffset), withAttributes: attrs)
+        NSGraphicsContext.restoreGraphicsState()
+    }
+
+    private func paragraphStyle(for align: TextAlignmentMode) -> NSMutableParagraphStyle {
+        let p = NSMutableParagraphStyle()
+        switch align {
+        case .left: p.alignment = .left
+        case .center: p.alignment = .center
+        case .right: p.alignment = .right
+        }
+        return p
     }
 
     private func drawArrowHead(style: ArrowHeadStyle, tip: CGPoint, from tail: CGPoint, color: NSColor, size: CGFloat, cg: CGContext) {
@@ -3726,29 +3939,55 @@ public final class InfiniteCanvasView: NSView {
         return h
     }
 
-    private func drawSketchyPolyline(_ pts: [CGPoint], seedKey: String, amplitude: CGFloat, passes: Int, cg: CGContext) {
+    /// Draws a single stylized organic hand-inked stroke with subtle low-frequency wave wobble
+    /// and gentle calligraphic width modulation (cleaner and more natural than messy double lines).
+    private func drawStylizedOrganicPolyline(
+        _ pts: [CGPoint],
+        seedKey: String,
+        baseWidth: CGFloat,
+        amplitude: CGFloat,
+        rough: Bool,
+        cg: CGContext
+    ) {
         guard pts.count >= 2 else { return }
-        let baseSeed = seedHash(seedKey)
-        for pass in 0..<passes {
-            let seed = baseSeed &+ UInt64(pass) &* 7919
-            cg.move(to: CGPoint(
-                x: pts[0].x + deterministicJitter(seed, index: 0, amplitude: amplitude * 0.4),
-                y: pts[0].y + deterministicJitter(seed, index: 1, amplitude: amplitude * 0.4)
-            ))
-            for i in 1..<pts.count {
-                let p0 = pts[i - 1]
-                let p1 = pts[i]
-                let mid = CGPoint(
-                    x: (p0.x + p1.x) / 2.0 + deterministicJitter(seed, index: i * 4, amplitude: amplitude),
-                    y: (p0.y + p1.y) / 2.0 + deterministicJitter(seed, index: i * 4 + 1, amplitude: amplitude)
-                )
-                let endJitterScale: CGFloat = (i == pts.count - 1) ? 0.35 : 0.7
-                let endPt = CGPoint(
-                    x: p1.x + deterministicJitter(seed, index: i * 4 + 2, amplitude: amplitude * endJitterScale),
-                    y: p1.y + deterministicJitter(seed, index: i * 4 + 3, amplitude: amplitude * endJitterScale)
-                )
-                cg.addQuadCurve(to: endPt, control: mid)
+        let seed = seedHash(seedKey)
+        let phase = Double(seed % 628) / 100.0
+        let freq = rough ? 0.085 : 0.042
+
+        // Resample polyline into smooth ~10 pt steps
+        var dense: [CGPoint] = [pts[0]]
+        var totalLen: CGFloat = 0
+        for i in 1..<pts.count {
+            let a = pts[i - 1]
+            let b = pts[i]
+            let segLen = hypot(b.x - a.x, b.y - a.y)
+            guard segLen > 0.5 else { continue }
+            let subSteps = max(1, Int(ceil(segLen / 10.0)))
+            let nx = -(b.y - a.y) / segLen
+            let ny = (b.x - a.x) / segLen
+            for s in 1...subSteps {
+                let t = CGFloat(s) / CGFloat(subSteps)
+                let dist = totalLen + segLen * t
+                let env = sin(Double(t) * .pi) // keeps corners/endpoints anchored cleanly
+                let wave = sin(Double(dist) * freq + phase) * 0.65 + sin(Double(dist) * freq * 2.3 + phase * 1.7) * 0.35
+                let offset = CGFloat(wave * env) * amplitude
+                let px = a.x + (b.x - a.x) * t + nx * offset
+                let py = a.y + (b.y - a.y) * t + ny * offset
+                dense.append(CGPoint(x: px, y: py))
             }
+            totalLen += segLen
+        }
+
+        guard dense.count >= 2 else { return }
+        let n = dense.count - 1
+        for i in 1..<dense.count {
+            let frac = Double(i) / Double(max(n, 1))
+            // Subtle organic ink pressure modulation along the stroke
+            let widthMod = 0.82 + 0.32 * sin(frac * .pi * 3.0 + phase)
+            let w = max(1.0, baseWidth * CGFloat(rough ? widthMod * 1.08 : widthMod))
+            cg.setLineWidth(w)
+            cg.move(to: dense[i - 1])
+            cg.addLine(to: dense[i])
             cg.strokePath()
         }
     }
@@ -3758,6 +3997,8 @@ public final class InfiniteCanvasView: NSView {
         color: NSColor,
         lineWidth: CGFloat,
         style: SketchStyle,
+        borderStyle: ConnectionLineStyle,
+        dashSpacing: CGFloat,
         seedKey: String,
         rect: CGRect,
         shapeKind: ShapeKind,
@@ -3766,16 +4007,24 @@ public final class InfiniteCanvasView: NSView {
         if style == .clean {
             color.setStroke()
             path.lineWidth = lineWidth
+            if borderStyle == .dashed {
+                let gap = max(3.0, dashSpacing)
+                let pattern: [CGFloat] = [max(4.0, gap * 1.15), gap]
+                path.setLineDash(pattern, count: 2, phase: 0)
+            }
             path.stroke()
             return
         }
 
-        let amp: CGFloat = (style == .rough) ? 3.2 : 1.6
+        let amp: CGFloat = (style == .rough) ? 2.4 : 1.15
         cg.saveGState()
         cg.setStrokeColor(color.cgColor)
-        cg.setLineWidth(lineWidth)
         cg.setLineCap(.round)
         cg.setLineJoin(.round)
+        if borderStyle == .dashed {
+            let gap = max(3.0, dashSpacing)
+            cg.setLineDash(phase: 0, lengths: [max(4.0, gap * 1.15), gap])
+        }
 
         let outline: [CGPoint]
         switch shapeKind {
@@ -3796,7 +4045,7 @@ public final class InfiniteCanvasView: NSView {
                 CGPoint(x: rect.midX, y: rect.minY)
             ]
         case .ellipse, .pill:
-            let steps = 20
+            let steps = 28
             var ring: [CGPoint] = []
             ring.reserveCapacity(steps + 1)
             let rx = rect.width / 2.0
@@ -3807,7 +4056,7 @@ public final class InfiniteCanvasView: NSView {
             }
             outline = ring
         }
-        drawSketchyPolyline(outline, seedKey: seedKey, amplitude: amp, passes: 2, cg: cg)
+        drawStylizedOrganicPolyline(outline, seedKey: seedKey, baseWidth: lineWidth, amplitude: amp, rough: style == .rough, cg: cg)
         cg.restoreGState()
     }
 

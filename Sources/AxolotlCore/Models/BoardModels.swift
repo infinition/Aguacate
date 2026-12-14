@@ -5,6 +5,7 @@ public enum CanvasTool: String, CaseIterable, Sendable {
     case select
     case hand
     case pen
+    case eraser
     case arrow
     case frame
     case shape
@@ -12,6 +13,18 @@ public enum CanvasTool: String, CaseIterable, Sendable {
     case markdown
     case code
     case webLink
+}
+
+public enum TextAlignmentMode: String, Codable, CaseIterable, Sendable {
+    case left
+    case center
+    case right
+}
+
+public enum ArrowLabelPlacement: String, Codable, CaseIterable, Sendable {
+    case pill
+    case alongPath
+    case abovePath
 }
 
 public enum CanvasGridStyle: String, Codable, CaseIterable, Sendable {
@@ -105,6 +118,9 @@ public struct BoardItem: Codable, Identifiable, Equatable, Sendable {
     public var shapeKind: ShapeKind
     public var fontSize: Double?
     public var strokeWidth: Double?
+    public var titleAlignment: TextAlignmentMode
+    public var borderStyle: ConnectionLineStyle
+    public var dashSpacing: Double
 
     /// Relative filename inside `<projectDir>/assets/`.
     public var mediaAssetFilename: String?
@@ -181,6 +197,9 @@ public struct BoardItem: Codable, Identifiable, Equatable, Sendable {
         shapeKind: ShapeKind = .roundedRect,
         fontSize: Double? = nil,
         strokeWidth: Double? = nil,
+        titleAlignment: TextAlignmentMode? = nil,
+        borderStyle: ConnectionLineStyle = .solid,
+        dashSpacing: Double = 8.0,
         mediaAssetFilename: String? = nil,
         pairedVideoFilename: String? = nil,
         mediaFormat: String? = nil,
@@ -220,6 +239,9 @@ public struct BoardItem: Codable, Identifiable, Equatable, Sendable {
         self.shapeKind = shapeKind
         self.fontSize = fontSize.map { min(max($0, 8.0), 120.0) }
         self.strokeWidth = strokeWidth.map { min(max($0, 0.5), 24.0) }
+        self.titleAlignment = titleAlignment ?? (kind == .shape ? .center : .left)
+        self.borderStyle = borderStyle
+        self.dashSpacing = min(max(dashSpacing, 3.0), 36.0)
         self.mediaAssetFilename = mediaAssetFilename
         self.pairedVideoFilename = pairedVideoFilename
         self.mediaFormat = mediaFormat
@@ -236,6 +258,7 @@ public struct BoardItem: Codable, Identifiable, Equatable, Sendable {
         case colorHex, strokeColorHex, textColorHex, opacity, fillOpacity, sketchStyle, backgroundImageFilename
         case cropX, cropY, cropWidth, cropHeight, flipHorizontal, flipVertical, isGrayscale
         case title, textContent, codeLanguage, shapeKind, fontSize, strokeWidth
+        case titleAlignment, borderStyle, dashSpacing
         case mediaAssetFilename, pairedVideoFilename, mediaFormat
         case urlString, isWebEmbedActive, isLocked, isHidden, groupID, groupName
     }
@@ -270,6 +293,9 @@ public struct BoardItem: Codable, Identifiable, Equatable, Sendable {
         shapeKind = try c.decodeIfPresent(ShapeKind.self, forKey: .shapeKind) ?? .roundedRect
         fontSize = try c.decodeIfPresent(Double.self, forKey: .fontSize)
         strokeWidth = try c.decodeIfPresent(Double.self, forKey: .strokeWidth)
+        titleAlignment = try c.decodeIfPresent(TextAlignmentMode.self, forKey: .titleAlignment) ?? (kind == .shape ? .center : .left)
+        borderStyle = try c.decodeIfPresent(ConnectionLineStyle.self, forKey: .borderStyle) ?? .solid
+        dashSpacing = min(max(try c.decodeIfPresent(Double.self, forKey: .dashSpacing) ?? 8.0, 3.0), 36.0)
         mediaAssetFilename = try c.decodeIfPresent(String.self, forKey: .mediaAssetFilename)
         pairedVideoFilename = try c.decodeIfPresent(String.self, forKey: .pairedVideoFilename)
         mediaFormat = try c.decodeIfPresent(String.self, forKey: .mediaFormat)
@@ -325,9 +351,11 @@ public struct BoardConnection: Codable, Identifiable, Equatable, Sendable {
     public var colorHex: String
     public var lineWidth: Double
     public var style: ConnectionLineStyle
+    public var dashSpacing: Double
     public var curveStyle: ConnectionCurveStyle
     public var sketchStyle: SketchStyle
     public var label: String
+    public var labelPlacement: ArrowLabelPlacement
     public var hasEndArrow: Bool
     public var hasStartArrow: Bool
     public var startHead: ArrowHeadStyle
@@ -346,9 +374,11 @@ public struct BoardConnection: Codable, Identifiable, Equatable, Sendable {
         colorHex: String = "#F48FB1",
         lineWidth: Double = 2.5,
         style: ConnectionLineStyle = .solid,
+        dashSpacing: Double = 8.0,
         curveStyle: ConnectionCurveStyle = .curved,
         sketchStyle: SketchStyle = .clean,
         label: String = "",
+        labelPlacement: ArrowLabelPlacement = .alongPath,
         hasEndArrow: Bool = true,
         hasStartArrow: Bool = false,
         startHead: ArrowHeadStyle? = nil,
@@ -366,9 +396,11 @@ public struct BoardConnection: Codable, Identifiable, Equatable, Sendable {
         self.colorHex = colorHex
         self.lineWidth = lineWidth
         self.style = style
+        self.dashSpacing = min(max(dashSpacing, 3.0), 36.0)
         self.curveStyle = curveStyle
         self.sketchStyle = sketchStyle
         self.label = label
+        self.labelPlacement = labelPlacement
         let resolvedStart = startHead ?? (hasStartArrow ? .arrow : .none)
         let resolvedEnd = endHead ?? (hasEndArrow ? .arrow : .none)
         self.startHead = resolvedStart
@@ -380,7 +412,8 @@ public struct BoardConnection: Codable, Identifiable, Equatable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case id, fromItemID, toItemID, fromAnchor, toAnchor
         case startX, startY, endX, endY, colorHex, lineWidth
-        case style, curveStyle, sketchStyle, label, hasEndArrow, hasStartArrow, startHead, endHead
+        case style, dashSpacing, curveStyle, sketchStyle, label, labelPlacement
+        case hasEndArrow, hasStartArrow, startHead, endHead
     }
 
     public init(from decoder: Decoder) throws {
@@ -397,9 +430,11 @@ public struct BoardConnection: Codable, Identifiable, Equatable, Sendable {
         colorHex = try c.decodeIfPresent(String.self, forKey: .colorHex) ?? "#F48FB1"
         lineWidth = try c.decodeIfPresent(Double.self, forKey: .lineWidth) ?? 2.5
         style = try c.decodeIfPresent(ConnectionLineStyle.self, forKey: .style) ?? .solid
+        dashSpacing = min(max(try c.decodeIfPresent(Double.self, forKey: .dashSpacing) ?? 8.0, 3.0), 36.0)
         curveStyle = try c.decodeIfPresent(ConnectionCurveStyle.self, forKey: .curveStyle) ?? .curved
         sketchStyle = try c.decodeIfPresent(SketchStyle.self, forKey: .sketchStyle) ?? .clean
         label = try c.decodeIfPresent(String.self, forKey: .label) ?? ""
+        labelPlacement = try c.decodeIfPresent(ArrowLabelPlacement.self, forKey: .labelPlacement) ?? .alongPath
         let legacyEnd = try c.decodeIfPresent(Bool.self, forKey: .hasEndArrow) ?? true
         let legacyStart = try c.decodeIfPresent(Bool.self, forKey: .hasStartArrow) ?? false
         endHead = try c.decodeIfPresent(ArrowHeadStyle.self, forKey: .endHead) ?? (legacyEnd ? .arrow : .none)
@@ -628,6 +663,10 @@ public struct AxolotlPreferences: Codable, Equatable, Sendable {
     public var masterWindowOpacity: Double
     public var isWindowLocked: Bool
     public var dynamicRelayoutOnDrop: Bool
+    public var lazyMouseEnabled: Bool
+    public var lazyMouseRadius: Double
+    public var eraserRadius: Double
+    public var procreateTapGesturesEnabled: Bool
     public var activeColorHex: String
     public var activeStrokeWidth: Double
 
@@ -640,6 +679,10 @@ public struct AxolotlPreferences: Codable, Equatable, Sendable {
         masterWindowOpacity: Double = 1.0,
         isWindowLocked: Bool = false,
         dynamicRelayoutOnDrop: Bool = true,
+        lazyMouseEnabled: Bool = false,
+        lazyMouseRadius: Double = 28.0,
+        eraserRadius: Double = 18.0,
+        procreateTapGesturesEnabled: Bool = true,
         activeColorHex: String = "#F48FB1",
         activeStrokeWidth: Double = 3.5
     ) {
@@ -651,6 +694,10 @@ public struct AxolotlPreferences: Codable, Equatable, Sendable {
         self.masterWindowOpacity = min(max(masterWindowOpacity, 0.2), 1.0)
         self.isWindowLocked = isWindowLocked
         self.dynamicRelayoutOnDrop = dynamicRelayoutOnDrop
+        self.lazyMouseEnabled = lazyMouseEnabled
+        self.lazyMouseRadius = min(max(lazyMouseRadius, 8.0), 90.0)
+        self.eraserRadius = min(max(eraserRadius, 6.0), 64.0)
+        self.procreateTapGesturesEnabled = procreateTapGesturesEnabled
         self.activeColorHex = activeColorHex
         self.activeStrokeWidth = activeStrokeWidth
     }
@@ -658,6 +705,7 @@ public struct AxolotlPreferences: Codable, Equatable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case activeProjectID, language, launchAtLogin, isFloatingPureRefMode
         case windowPinMode, masterWindowOpacity, isWindowLocked, dynamicRelayoutOnDrop
+        case lazyMouseEnabled, lazyMouseRadius, eraserRadius, procreateTapGesturesEnabled
         case activeColorHex, activeStrokeWidth
     }
 
@@ -672,6 +720,10 @@ public struct AxolotlPreferences: Codable, Equatable, Sendable {
         masterWindowOpacity = min(max(try c.decodeIfPresent(Double.self, forKey: .masterWindowOpacity) ?? 1.0, 0.2), 1.0)
         isWindowLocked = try c.decodeIfPresent(Bool.self, forKey: .isWindowLocked) ?? false
         dynamicRelayoutOnDrop = try c.decodeIfPresent(Bool.self, forKey: .dynamicRelayoutOnDrop) ?? true
+        lazyMouseEnabled = try c.decodeIfPresent(Bool.self, forKey: .lazyMouseEnabled) ?? false
+        lazyMouseRadius = min(max(try c.decodeIfPresent(Double.self, forKey: .lazyMouseRadius) ?? 28.0, 8.0), 90.0)
+        eraserRadius = min(max(try c.decodeIfPresent(Double.self, forKey: .eraserRadius) ?? 18.0, 6.0), 64.0)
+        procreateTapGesturesEnabled = try c.decodeIfPresent(Bool.self, forKey: .procreateTapGesturesEnabled) ?? true
         activeColorHex = try c.decodeIfPresent(String.self, forKey: .activeColorHex) ?? "#F48FB1"
         activeStrokeWidth = try c.decodeIfPresent(Double.self, forKey: .activeStrokeWidth) ?? 3.5
     }

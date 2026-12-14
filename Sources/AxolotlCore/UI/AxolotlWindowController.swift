@@ -63,6 +63,7 @@ public final class AxolotlWindowController: NSWindowController, NSWindowDelegate
         win.title = "Axolotl"
         win.titleVisibility = .hidden
         win.titlebarAppearsTransparent = true
+        win.titlebarSeparatorStyle = .none
         win.isOpaque = false
         win.backgroundColor = .clear
         win.collectionBehavior = [.fullScreenPrimary, .managed]
@@ -94,25 +95,23 @@ public final class AxolotlWindowController: NSWindowController, NSWindowDelegate
 
         win.contentView = container
 
-        // Anchor top HUD pills to `win.contentLayoutGuide.topAnchor` so they stay below
-        // NSTitlebarContainerView in both windowed mode and full-screen Space (even if macOS shows the titlebar).
-        let topAnchor = (win.contentLayoutGuide as? NSLayoutGuide)?.topAnchor ?? container.safeAreaLayoutGuide.topAnchor
-
+        // Always keep top HUD pills 40 pt below the window's top edge so macOS's 28 pt
+        // full-screen titlebar / menu bar strip can NEVER overlap or hide top controls.
         NSLayoutConstraint.activate([
             topLeftHUD.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 14),
-            topLeftHUD.topAnchor.constraint(equalTo: topAnchor, constant: 10),
+            topLeftHUD.topAnchor.constraint(equalTo: container.topAnchor, constant: 40),
 
             layersPanelHUD.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 14),
             layersPanelHUD.topAnchor.constraint(equalTo: topLeftHUD.bottomAnchor, constant: 10),
 
             topRightHUD.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -14),
-            topRightHUD.topAnchor.constraint(equalTo: topAnchor, constant: 10),
+            topRightHUD.topAnchor.constraint(equalTo: container.topAnchor, constant: 40),
 
             backpackPanelHUD.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -14),
             backpackPanelHUD.topAnchor.constraint(equalTo: topRightHUD.bottomAnchor, constant: 10),
 
             commandPaletteHUD.centerXAnchor.constraint(equalTo: container.centerXAnchor),
-            commandPaletteHUD.topAnchor.constraint(equalTo: topAnchor, constant: 60),
+            commandPaletteHUD.topAnchor.constraint(equalTo: container.topAnchor, constant: 88),
 
             quickEditorHUD.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -14),
             quickEditorHUD.topAnchor.constraint(equalTo: topRightHUD.bottomAnchor, constant: 10),
@@ -127,13 +126,14 @@ public final class AxolotlWindowController: NSWindowController, NSWindowDelegate
             bottomZoomHUD.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -14)
         ])
 
-        selectionCancellable = Publishers.CombineLatest3(
+        selectionCancellable = Publishers.CombineLatest4(
             boardController.$selectedItemIDs,
             boardController.$selectedConnectionIDs,
-            boardController.$selectedStrokeIDs
+            boardController.$selectedStrokeIDs,
+            boardController.$activeTool
         )
         .receive(on: RunLoop.main)
-        .sink { [weak self] _, _, _ in
+        .sink { [weak self] _, _, _, _ in
             self?.applyHUDVisibility()
         }
 
@@ -170,7 +170,9 @@ public final class AxolotlWindowController: NSWindowController, NSWindowDelegate
         let isTransparent = boardController.project.backgroundOpacity < 0.99 || boardController.project.backgroundMode == .transparent
 
         win.isOpaque = !isTransparent
-        win.backgroundColor = .clear
+        win.backgroundColor = isTransparent
+            ? .clear
+            : AxolotlPalette.nsColor(fromHex: boardController.project.backgroundColorHex)
         win.hasShadow = !isTransparent || !isPureRef
         win.alphaValue = CGFloat(boardController.preferences.masterWindowOpacity)
         win.isMovable = !boardController.preferences.isWindowLocked
@@ -189,7 +191,7 @@ public final class AxolotlWindowController: NSWindowController, NSWindowDelegate
     public func applyHUDVisibility() {
         let reading = boardController.isReadingMode
         let navFading = boardController.isNavigatingCanvas
-        let showInspector = !reading && boardController.hasSelection && !boardController.isQuickEditorOpen
+        let showInspector = !reading && boardController.shouldShowContextualBar && !boardController.isQuickEditorOpen
         let showQuickEditor = !reading && boardController.isQuickEditorOpen
         let targetAlpha: CGFloat = reading ? 0.0 : (navFading ? 0.14 : 1.0)
         let primaryHUDs: [NSView] = [topLeftHUD, topRightHUD, bottomDockHUD, bottomZoomHUD]
@@ -227,7 +229,7 @@ public final class AxolotlWindowController: NSWindowController, NSWindowDelegate
                     self.layersPanelHUD.isHidden = !self.boardController.isLayersPanelOpen
                     self.backpackPanelHUD.isHidden = !self.boardController.isBackpackOpen || self.boardController.isQuickEditorOpen
                     self.commandPaletteHUD.isHidden = !self.boardController.isCommandPaletteOpen
-                    self.selectionInspectorHUD.isHidden = !self.boardController.hasSelection || self.boardController.isQuickEditorOpen
+                    self.selectionInspectorHUD.isHidden = !self.boardController.shouldShowContextualBar || self.boardController.isQuickEditorOpen
                     self.quickEditorHUD.isHidden = !self.boardController.isQuickEditorOpen
                 }
             }

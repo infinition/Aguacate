@@ -15,10 +15,18 @@ public final class BoardController: ObservableObject {
     @Published public var activeShapeKind: ShapeKind = .roundedRect
     @Published public var activeSketchStyle: SketchStyle = .clean
     @Published public var activeConnectionStyle: ConnectionLineStyle = .solid
+    @Published public var activeDashSpacing: Double = 8.0
     @Published public var activeConnectionCurve: ConnectionCurveStyle = .curved
     @Published public var activeConnectionBidirectional: Bool = false
     @Published public var activeStartHead: ArrowHeadStyle = .none
     @Published public var activeEndHead: ArrowHeadStyle = .arrow
+    @Published public var activeArrowLabelPlacement: ArrowLabelPlacement = .alongPath
+    @Published public var activeTitleAlignment: TextAlignmentMode = .left
+    @Published public var activeBorderStyle: ConnectionLineStyle = .solid
+
+    public var shouldShowContextualBar: Bool {
+        hasSelection || (activeTool != .select && activeTool != .hand)
+    }
     @Published public var selectedItemIDs: Set<String> = []
     @Published public var selectedConnectionIDs: Set<String> = []
     @Published public var selectedStrokeIDs: Set<String> = []
@@ -260,11 +268,12 @@ public final class BoardController: ObservableObject {
 
     public func setSelectionConnectionStyle(_ style: ConnectionLineStyle, bidirectional: Bool? = nil) {
         activeConnectionStyle = style
+        activeBorderStyle = style
         if let bidirectional {
             activeConnectionBidirectional = bidirectional
             activeStartHead = bidirectional ? .arrow : .none
         }
-        guard !selectedConnectionIDs.isEmpty else { return }
+        guard !selectedConnectionIDs.isEmpty || !selectedItemIDs.isEmpty else { return }
         pushUndoSnapshot()
         for idx in project.connections.indices where selectedConnectionIDs.contains(project.connections[idx].id) {
             project.connections[idx].style = style
@@ -273,8 +282,131 @@ public final class BoardController: ObservableObject {
                 project.connections[idx].hasStartArrow = bidirectional
             }
         }
+        for idx in project.items.indices where selectedItemIDs.contains(project.items[idx].id) && !project.items[idx].isLocked {
+            if project.items[idx].kind == .shape || project.items[idx].kind == .frame {
+                project.items[idx].borderStyle = style
+            }
+        }
         scheduleSave()
         onCanvasNeedsRedraw?()
+    }
+
+    public func setSelectionDashSpacing(_ spacing: Double, recordUndo: Bool = false) {
+        let clamped = min(max(spacing, 3.0), 36.0)
+        activeDashSpacing = clamped
+        guard !selectedConnectionIDs.isEmpty || !selectedItemIDs.isEmpty else { return }
+        if recordUndo { pushUndoSnapshot() }
+        for idx in project.connections.indices where selectedConnectionIDs.contains(project.connections[idx].id) {
+            project.connections[idx].dashSpacing = clamped
+        }
+        for idx in project.items.indices where selectedItemIDs.contains(project.items[idx].id) && !project.items[idx].isLocked {
+            if project.items[idx].kind == .shape || project.items[idx].kind == .frame {
+                project.items[idx].dashSpacing = clamped
+            }
+        }
+        scheduleSave()
+        onCanvasNeedsRedraw?()
+    }
+
+    public var selectionCurrentDashSpacing: Double {
+        if let conn = primarySelectedConnection { return conn.dashSpacing }
+        if let item = primarySelectedShapeOrFrame { return item.dashSpacing }
+        return activeDashSpacing
+    }
+
+    public func setSelectionArrowLabelPlacement(_ placement: ArrowLabelPlacement) {
+        activeArrowLabelPlacement = placement
+        guard !selectedConnectionIDs.isEmpty else { return }
+        pushUndoSnapshot()
+        for idx in project.connections.indices where selectedConnectionIDs.contains(project.connections[idx].id) {
+            project.connections[idx].labelPlacement = placement
+        }
+        scheduleSave()
+        onCanvasNeedsRedraw?()
+    }
+
+    public func setSelectionTitleAlignment(_ align: TextAlignmentMode) {
+        activeTitleAlignment = align
+        guard !selectedItemIDs.isEmpty else { return }
+        pushUndoSnapshot()
+        for idx in project.items.indices where selectedItemIDs.contains(project.items[idx].id) && !project.items[idx].isLocked {
+            project.items[idx].titleAlignment = align
+        }
+        scheduleSave()
+        onCanvasNeedsRedraw?()
+    }
+
+    public var selectionCurrentTitleAlignment: TextAlignmentMode {
+        if let item = project.items.first(where: { selectedItemIDs.contains($0.id) }) {
+            return item.titleAlignment
+        }
+        return activeTitleAlignment
+    }
+
+    // MARK: - Pen / Eraser / Lazy Mouse / Procreate Gesture Preferences
+
+    public func setLazyMouseEnabled(_ enabled: Bool) {
+        preferences.lazyMouseEnabled = enabled
+        if !isDemoMode { store.savePreferences(preferences) }
+    }
+
+    public func setLazyMouseRadius(_ radius: Double) {
+        preferences.lazyMouseRadius = min(max(radius, 8.0), 90.0)
+        if !isDemoMode { store.savePreferences(preferences) }
+    }
+
+    public func setEraserRadius(_ radius: Double) {
+        preferences.eraserRadius = min(max(radius, 6.0), 64.0)
+        if !isDemoMode { store.savePreferences(preferences) }
+    }
+
+    public func toggleProcreateTapGestures() {
+        preferences.procreateTapGesturesEnabled.toggle()
+        if !isDemoMode { store.savePreferences(preferences) }
+    }
+
+    /// Erases any ink stroke points within `worldRadius` of `worldPoint`, cleanly splitting
+    /// remaining segments into separate strokes so partial erasing feels like Procreate.
+    @discardableResult
+    public func eraseStrokes(atWorldPoint worldPoint: CGPoint, worldRadius: CGFloat, recordUndo: Bool) -> Bool {
+        var didModify = false
+        var nextStrokes: [InkStroke] = []
+        nextStrokes.reserveCapacity(project.strokes.count)
+
+        for stroke in project.strokes {
+            let hitR = worldRadius + CGFloat(stroke.baseWidth) * 0.5
+            var currentRun: [InkPoint] = []
+            var touchedThisStroke = false
+
+            for pt in stroke.points {
+                let d = hypot(CGFloat(pt.x) - worldPoint.x, CGFloat(pt.y) - worldPoint.y)
+                if d <= hitR {
+                    touchedThisStroke = true
+                    if currentRun.count >= 2 {
+                        nextStrokes.append(InkStroke(points: currentRun, colorHex: stroke.colorHex, baseWidth: stroke.baseWidth))
+                    }
+                    currentRun.removeAll(keepingCapacity: true)
+                } else {
+                    currentRun.append(pt)
+                }
+            }
+            if !touchedThisStroke {
+                nextStrokes.append(stroke)
+            } else {
+                didModify = true
+                if currentRun.count >= 2 {
+                    nextStrokes.append(InkStroke(points: currentRun, colorHex: stroke.colorHex, baseWidth: stroke.baseWidth))
+                }
+            }
+        }
+
+        if didModify {
+            if recordUndo { pushUndoSnapshot() }
+            project.strokes = nextStrokes
+            selectedStrokeIDs = selectedStrokeIDs.filter { id in project.strokes.contains(where: { $0.id == id }) }
+            onCanvasNeedsRedraw?()
+        }
+        return didModify
     }
 
     public func setSelectionConnectionCurve(_ curve: ConnectionCurveStyle) {

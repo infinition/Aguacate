@@ -36,6 +36,7 @@
   "tool.select": "Select & Move (V) · R Rotate · S Scale · G Grab · K Crop",
   "tool.hand": "Pan Canvas (H or Space)",
   "tool.pen": "Stylus / Pressure Pen (P)",
+  "tool.eraser": "Ink Eraser (E)",
   "tool.arrow": "Connect Arrow (A)",
   "tool.frame": "Group Frame (F)",
   "tool.shape": "Shape (O)",
@@ -242,5 +243,15 @@
   "qedit.stroke_short": "Stroke",
   "qedit.text_short": "Text",
   "qedit.arrow_title": "Arrow & Connector",
-  "qedit.arrow_label_placeholder": "Arrow label..."
+  "qedit.arrow_label_placeholder": "Arrow label...",
+
+  "pen.lazy_tooltip": "Lazy Mouse stroke stabilizer with adjustable trail radius",
+  "pen.eraser_size": "Eraser",
+  "dash.spacing": "Dash spacing",
+  "inspector.title_align": "Title / Text alignment",
+  "arrow.label_placement": "Arrow label placement",
+  "arrow.label_alongPath": "On line",
+  "arrow.label_abovePath": "Above",
+  "arrow.label_pill": "Pill",
+  "gesture.toggle_label": "2/3-finger tap Undo/Redo"
 }

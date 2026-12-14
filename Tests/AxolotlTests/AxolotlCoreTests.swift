@@ -320,5 +320,21 @@ final class AxolotlCoreTests: XCTestCase {
         storeA.migrateProjects(to: tmpB)
         let storeB = ProjectStore(rootDirectory: tmpB)
         XCTAssertEqual(storeB.listProjects().count, storeA.listProjects().count)
+
+        // Eraser splits a stroke cleanly in two when erasing its middle
+        ctrl.addStroke(InkStroke(points: [
+            InkPoint(x: 0, y: 0), InkPoint(x: 20, y: 0), InkPoint(x: 40, y: 0),
+            InkPoint(x: 60, y: 0), InkPoint(x: 80, y: 0), InkPoint(x: 100, y: 0)
+        ]))
+        let erased = ctrl.eraseStrokes(atWorldPoint: CGPoint(x: 50, y: 0), worldRadius: 15, recordUndo: true)
+        XCTAssertTrue(erased)
+        XCTAssertEqual(ctrl.project.strokes.count, 2)
+
+        // Title alignment, dash spacing, and arrow label placement
+        ctrl.selectedItemIDs = [b.id]
+        ctrl.setSelectionTitleAlignment(.right)
+        XCTAssertEqual(ctrl.project.items.first(where: { $0.id == b.id })?.titleAlignment, .right)
+        ctrl.setSelectionDashSpacing(16)
+        XCTAssertEqual(ctrl.project.items.first(where: { $0.id == b.id })?.dashSpacing ?? 0, 16, accuracy: 0.01)
     }
 }

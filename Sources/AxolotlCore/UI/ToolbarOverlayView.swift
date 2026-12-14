@@ -497,6 +497,14 @@ public struct TopLeftProjectHUD: View {
                 .font(.system(size: 11))
                 .toggleStyle(.switch)
                 .controlSize(.mini)
+
+                Toggle(l10n.t("gesture.toggle_label"), isOn: Binding(
+                    get: { controller.preferences.procreateTapGesturesEnabled },
+                    set: { _ in controller.toggleProcreateTapGestures() }
+                ))
+                .font(.system(size: 11))
+                .toggleStyle(.switch)
+                .controlSize(.mini)
             }
 
             Divider().opacity(0.3)
@@ -1299,316 +1307,33 @@ public struct CommandPaletteHUD: View {
     }
 }
 
-// MARK: - Contextual Selection Inspector Pill (Text Size, Stroke Width, Animated Z-Order Depth Slider)
+// MARK: - Permanent Contextual Tool Options & Selection Inspector Bar
 
 public struct SelectionInspectorHUD: View {
     @ObservedObject var controller: BoardController
     @ObservedObject var l10n: L10n = .shared
     @State private var showFillPopover = false
     @State private var showStrokePopover = false
+    @State private var showQuickColorPopover = false
 
     public init(controller: BoardController) {
         self.controller = controller
     }
 
     public var body: some View {
-        if controller.hasSelection {
-            HStack(spacing: 10) {
-                // 1. Text Size Controls (Free Text, Markdown, Code, Shape, Frame)
-                if controller.selectionSupportsTextSize {
-                    HStack(spacing: 4) {
-                        Button {
-                            controller.setSelectionFontSize(controller.selectionCurrentFontSize - 2)
-                        } label: {
-                            Text("A-")
-                                .font(.system(size: 10.5, weight: .semibold))
-                                .frame(width: 22, height: 22)
-                                .background(Color.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 5))
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-
-                        Slider(
-                            value: Binding(
-                                get: { controller.selectionCurrentFontSize },
-                                set: { controller.setSelectionFontSize($0, recordUndo: false) }
-                            ),
-                            in: 9...72
-                        )
-                        .frame(width: 72)
-
-                        Text("\(Int(round(controller.selectionCurrentFontSize)))")
-                            .font(.system(size: 10, weight: .semibold).monospacedDigit())
-                            .frame(minWidth: 22)
-
-                        Button {
-                            controller.setSelectionFontSize(controller.selectionCurrentFontSize + 2)
-                        } label: {
-                            Text("A+")
-                                .font(.system(size: 10.5, weight: .semibold))
-                                .frame(width: 22, height: 22)
-                                .background(Color.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 5))
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                    }
-                    .help(l10n.t("inspector.text_size"))
+        if controller.shouldShowContextualBar {
+            HStack(spacing: 9) {
+                // MODE A: Drawing Mode (Pen or Eraser): always shows Pen/Eraser switch, Color, Size, Lazy Mouse + radius
+                if controller.activeTool == .pen || controller.activeTool == .eraser {
+                    drawingToolBarContent
                 }
-
-                // 2. Stroke / Line Width Controls (Ink strokes, Arrows, Shapes, Frames)
-                if controller.selectionSupportsStrokeWidth {
-                    if controller.selectionSupportsTextSize {
-                        Divider().frame(height: 16).opacity(0.3)
-                    }
-                    HStack(spacing: 5) {
-                        Image(systemName: "lineweight")
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(.secondary)
-                        Slider(
-                            value: Binding(
-                                get: { controller.selectionCurrentStrokeWidth },
-                                set: { controller.setSelectionStrokeWidth($0, recordUndo: false) }
-                            ),
-                            in: 1...20
-                        )
-                        .frame(width: 74)
-                        Text("\(Int(round(controller.selectionCurrentStrokeWidth)))pt")
-                            .font(.system(size: 10, weight: .semibold).monospacedDigit())
-                            .frame(minWidth: 28)
-                    }
-                    .help(l10n.t("inspector.stroke_width"))
+                // MODE B: Arrow Mode (when drawing arrows with no item selected, or when an arrow is selected)
+                else if controller.activeTool == .arrow || controller.primarySelectedConnection != nil {
+                    arrowToolBarContent
                 }
-
-                // 2.2 Shape / Frame Fill Color, Fill Opacity, Background Image & Stroke Color
-                if let shapeItem = controller.primarySelectedShapeOrFrame {
-                    if controller.selectionSupportsTextSize || controller.selectionSupportsStrokeWidth {
-                        Divider().frame(height: 16).opacity(0.3)
-                    }
-                    Button {
-                        showFillPopover.toggle()
-                    } label: {
-                        HStack(spacing: 4) {
-                            RoundedRectangle(cornerRadius: 4)
-                                .fill(Color(nsColor: AxolotlPalette.nsColor(fromHex: shapeItem.colorHex, alpha: CGFloat(max(shapeItem.fillOpacity, 0.15)))))
-                                .frame(width: 14, height: 14)
-                                .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(Color.white.opacity(0.5), lineWidth: 0.9))
-                            Text(l10n.t("inspector.fill"))
-                                .font(.system(size: 10, weight: .medium))
-                        }
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 3)
-                        .background(Color.primary.opacity(0.06), in: Capsule())
-                        .contentShape(Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    .help(l10n.t("inspector.fill_tooltip"))
-                    .popover(isPresented: $showFillPopover, arrowEdge: .top) {
-                        shapeFillPopover(shapeItem)
-                    }
-
-                    Button {
-                        showStrokePopover.toggle()
-                    } label: {
-                        Circle()
-                            .strokeBorder(Color(nsColor: AxolotlPalette.nsColor(fromHex: shapeItem.strokeColorHex)), lineWidth: 2.5)
-                            .frame(width: 15, height: 15)
-                            .frame(width: 22, height: 22)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .help(l10n.t("inspector.stroke_color"))
-                    .popover(isPresented: $showStrokePopover, arrowEdge: .top) {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text(l10n.t("inspector.stroke_color"))
-                                .font(.system(size: 11, weight: .semibold))
-                            ModernHueColorPicker(hex: Binding(
-                                get: { shapeItem.strokeColorHex },
-                                set: { controller.setSelectionStrokeColor($0) }
-                            ))
-                        }
-                        .padding(12)
-                        .frame(width: 230)
-                    }
-                }
-
-                // 2.3 Excalidraw-style Hand-Drawn / Sketchy Stroke Toggle (Shapes, Frames, Arrows)
-                if controller.primarySelectedShapeOrFrame != nil || controller.primarySelectedConnection != nil {
-                    Divider().frame(height: 16).opacity(0.3)
-                    let curSketch = controller.selectionCurrentSketchStyle
-                    Button {
-                        let next: SketchStyle = switch curSketch {
-                        case .clean: .sketchy
-                        case .sketchy: .rough
-                        case .rough: .clean
-                        }
-                        controller.setSelectionSketchStyle(next)
-                    } label: {
-                        HStack(spacing: 3) {
-                            Image(systemName: curSketch == .clean ? "square" : "scribble")
-                                .font(.system(size: 10.5, weight: .semibold))
-                            Text(l10n.t("sketch.\(curSketch.rawValue)"))
-                                .font(.system(size: 10, weight: .medium))
-                        }
-                        .foregroundStyle(curSketch == .clean ? Color.primary : Color.pink)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3)
-                        .background(curSketch == .clean ? Color.primary.opacity(0.06) : Color.pink.opacity(0.18), in: Capsule())
-                        .contentShape(Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    .help(l10n.t("sketch.tooltip"))
-                }
-
-                // 2.5 Instant Arrow Customization (Curve, Dashed/Solid, Heads, Reverse, Double)
-                if let conn = controller.primarySelectedConnection {
-                    Divider().frame(height: 16).opacity(0.3)
-
-                    HStack(spacing: 3) {
-                        arrowCurveBtn(.curved, icon: "scribble.variable", active: conn.curveStyle == .curved, tip: l10n.t("arrow.curved"))
-                        arrowCurveBtn(.straight, icon: "line.diagonal", active: conn.curveStyle == .straight, tip: l10n.t("arrow.straight"))
-                        arrowCurveBtn(.elbow, icon: "arrow.turn.down.right", active: conn.curveStyle == .elbow, tip: l10n.t("arrow.elbow"))
-                    }
-
-                    Divider().frame(height: 16).opacity(0.3)
-
-                    Button {
-                        let next: ConnectionLineStyle = (conn.style == .solid) ? .dashed : .solid
-                        controller.setSelectionConnectionStyle(next)
-                    } label: {
-                        Image(systemName: conn.style == .dashed ? "line.3.horizontal.decrease" : "minus")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(conn.style == .dashed ? Color.pink : Color.primary)
-                            .frame(width: 22, height: 22)
-                            .background(conn.style == .dashed ? Color.pink.opacity(0.18) : Color.clear, in: RoundedRectangle(cornerRadius: 5))
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .help(l10n.t("arrow.dashed"))
-
-                    Button {
-                        controller.setSelectionConnectionHeads(start: nextHead(after: conn.startHead))
-                    } label: {
-                        Text(headLabel(conn.startHead, isStart: true))
-                            .font(.system(size: 10.5, weight: .semibold).monospaced())
-                            .frame(minWidth: 22, minHeight: 22)
-                            .background(conn.startHead != .none ? Color.pink.opacity(0.18) : Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 5))
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .help(l10n.t("arrow.start_head"))
-
-                    Button {
-                        controller.reverseSelectionConnections()
-                    } label: {
-                        Image(systemName: "arrow.left.arrow.right")
-                            .font(.system(size: 10.5, weight: .semibold))
-                            .frame(width: 22, height: 22)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .help(l10n.t("arrow.reverse"))
-
-                    Button {
-                        controller.setSelectionConnectionHeads(end: nextHead(after: conn.endHead))
-                    } label: {
-                        Text(headLabel(conn.endHead, isStart: false))
-                            .font(.system(size: 10.5, weight: .semibold).monospaced())
-                            .frame(minWidth: 22, minHeight: 22)
-                            .background(conn.endHead != .none ? Color.pink.opacity(0.18) : Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 5))
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .help(l10n.t("arrow.end_head"))
-                }
-
-                // 3. Modern Animated Z-Order Depth Slider (Back <-> Front)
-                if !controller.selectedItemIDs.isEmpty && controller.visibleLayerCount >= 2 {
-                    if controller.selectionSupportsTextSize || controller.selectionSupportsStrokeWidth {
-                        Divider().frame(height: 16).opacity(0.3)
-                    }
-                    let maxRank = max(1, controller.visibleLayerCount - 1)
-                    let currentRank = min(max(controller.selectionLayerRank, 0), maxRank)
-                    HStack(spacing: 5) {
-                        Button {
-                            withAnimation(.spring(response: 0.25, dampingFraction: 0.78)) {
-                                controller.sendSelectionToBack()
-                            }
-                        } label: {
-                            Image(systemName: "square.2.layers.3d.bottom.filled")
-                                .font(.system(size: 11))
-                                .foregroundStyle(currentRank == 0 ? Color.pink : Color.secondary)
-                                .frame(width: 20, height: 20)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .help(l10n.t("ctx.send_back"))
-
-                        Slider(
-                            value: Binding(
-                                get: { Double(currentRank) },
-                                set: { val in
-                                    withAnimation(.spring(response: 0.22, dampingFraction: 0.8)) {
-                                        controller.setSelectionLayerRank(Int(round(val)), recordUndo: false)
-                                    }
-                                }
-                            ),
-                            in: 0...Double(maxRank),
-                            step: 1
-                        )
-                        .frame(width: 82)
-                        .tint(Color.pink)
-
-                        Text("\(currentRank + 1)/\(maxRank + 1)")
-                            .font(.system(size: 9.5, weight: .semibold).monospacedDigit())
-                            .foregroundStyle(.secondary)
-                            .frame(minWidth: 26)
-                            .contentTransition(.numericText())
-
-                        Button {
-                            withAnimation(.spring(response: 0.25, dampingFraction: 0.78)) {
-                                controller.bringSelectionToFront()
-                            }
-                        } label: {
-                            Image(systemName: "square.2.layers.3d.top.filled")
-                                .font(.system(size: 11))
-                                .foregroundStyle(currentRank == maxRank ? Color.pink : Color.secondary)
-                                .frame(width: 20, height: 20)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .help(l10n.t("ctx.bring_front"))
-                    }
-                    .help(l10n.t("inspector.depth_slider"))
-                }
-
-                // 4. Quick Media & Rotate Actions
-                let hasMedia = controller.project.items.contains {
-                    controller.selectedItemIDs.contains($0.id)
-                    && ($0.kind == .image || $0.kind == .gif || $0.kind == .video || $0.kind == .livePhoto)
-                }
-                if hasMedia {
-                    Divider().frame(height: 16).opacity(0.3)
-                    Button {
-                        controller.onRequestBeginCrop?()
-                    } label: {
-                        Image(systemName: "crop")
-                            .font(.system(size: 11))
-                            .frame(width: 22, height: 22)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .help(l10n.t("ctx.crop"))
-
-                    Button {
-                        controller.flipSelectionHorizontal()
-                    } label: {
-                        Image(systemName: "arrow.left.and.right.righttriangle.left.righttriangle.right")
-                            .font(.system(size: 11))
-                            .frame(width: 22, height: 22)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .help(l10n.t("ctx.flip_h"))
+                // MODE C: Shape / Frame Creation Mode or Selected Items
+                else {
+                    generalInspectorContent
                 }
             }
             .padding(.horizontal, 10)
@@ -1617,6 +1342,591 @@ public struct SelectionInspectorHUD: View {
             .overlay(Capsule().strokeBorder(Color.white.opacity(0.16), lineWidth: 0.85))
             .shadow(color: Color.black.opacity(0.24), radius: 10, y: 3)
             .transition(.opacity.combined(with: .move(edge: .bottom)))
+        }
+    }
+
+    @ViewBuilder
+    private var drawingToolBarContent: some View {
+        // Pen vs Eraser toggle
+        HStack(spacing: 3) {
+            Button { controller.activeTool = .pen } label: {
+                Image(systemName: "pencil.tip")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(controller.activeTool == .pen ? Color.white : Color.primary)
+                    .frame(width: 24, height: 22)
+                    .background(controller.activeTool == .pen ? Color.pink.opacity(0.35) : Color.clear, in: RoundedRectangle(cornerRadius: 6))
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(l10n.t("tool.pen"))
+
+            Button { controller.activeTool = .eraser } label: {
+                Image(systemName: "eraser")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(controller.activeTool == .eraser ? Color.white : Color.primary)
+                    .frame(width: 24, height: 22)
+                    .background(controller.activeTool == .eraser ? Color.pink.opacity(0.35) : Color.clear, in: RoundedRectangle(cornerRadius: 6))
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(l10n.t("tool.eraser"))
+        }
+
+        Divider().frame(height: 16).opacity(0.3)
+
+        if controller.activeTool == .pen {
+            // Color swatch opening Modern Hue Picker
+            Button { showQuickColorPopover.toggle() } label: {
+                Circle()
+                    .fill(Color(nsColor: AxolotlPalette.nsColor(fromHex: controller.activeColorHex)))
+                    .frame(width: 16, height: 16)
+                    .overlay(Circle().strokeBorder(Color.white.opacity(0.75), lineWidth: 1.4))
+                    .frame(width: 22, height: 22)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .popover(isPresented: $showQuickColorPopover, arrowEdge: .top) {
+                ModernHueColorPicker(hex: Binding(
+                    get: { controller.activeColorHex },
+                    set: { controller.activeColorHex = $0 }
+                ))
+                .padding(12)
+                .frame(width: 236)
+            }
+
+            // Stroke thickness slider
+            HStack(spacing: 5) {
+                Image(systemName: "lineweight")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
+                Slider(
+                    value: Binding(
+                        get: { controller.activeStrokeWidth },
+                        set: { controller.activeStrokeWidth = $0 }
+                    ),
+                    in: 1...20
+                )
+                .frame(width: 76)
+                Text("\(Int(round(controller.activeStrokeWidth)))pt")
+                    .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                    .frame(minWidth: 28)
+            }
+
+            Divider().frame(height: 16).opacity(0.3)
+
+            // Lazy Mouse toggle + live radius slider
+            Button {
+                controller.setLazyMouseEnabled(!controller.preferences.lazyMouseEnabled)
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "scope")
+                        .font(.system(size: 10.5, weight: .semibold))
+                    Text("Lazy")
+                        .font(.system(size: 10, weight: .semibold))
+                }
+                .foregroundStyle(controller.preferences.lazyMouseEnabled ? Color.pink : Color.primary)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+                .background(controller.preferences.lazyMouseEnabled ? Color.pink.opacity(0.2) : Color.primary.opacity(0.06), in: Capsule())
+                .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .help(l10n.t("pen.lazy_tooltip"))
+
+            if controller.preferences.lazyMouseEnabled {
+                HStack(spacing: 4) {
+                    Slider(
+                        value: Binding(
+                            get: { controller.preferences.lazyMouseRadius },
+                            set: { controller.setLazyMouseRadius($0) }
+                        ),
+                        in: 8...90
+                    )
+                    .frame(width: 68)
+                    Text("\(Int(round(controller.preferences.lazyMouseRadius)))")
+                        .font(.system(size: 9.5, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .frame(minWidth: 20)
+                }
+            }
+        } else {
+            // Eraser radius slider
+            HStack(spacing: 5) {
+                Text(l10n.t("pen.eraser_size"))
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(.secondary)
+                Slider(
+                    value: Binding(
+                        get: { controller.preferences.eraserRadius },
+                        set: { controller.setEraserRadius($0) }
+                    ),
+                    in: 6...64
+                )
+                .frame(width: 90)
+                Text("\(Int(round(controller.preferences.eraserRadius)))px")
+                    .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                    .frame(minWidth: 30)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var arrowToolBarContent: some View {
+        let conn = controller.primarySelectedConnection
+        let curCurve = conn?.curveStyle ?? controller.activeConnectionCurve
+        let curStyle = conn?.style ?? controller.activeConnectionStyle
+        let curStart = conn?.startHead ?? controller.activeStartHead
+        let curEnd = conn?.endHead ?? controller.activeEndHead
+        let curLabelPlace = conn?.labelPlacement ?? controller.activeArrowLabelPlacement
+        let curColor = conn?.colorHex ?? controller.activeColorHex
+
+        // Color swatch
+        Button { showQuickColorPopover.toggle() } label: {
+            Circle()
+                .fill(Color(nsColor: AxolotlPalette.nsColor(fromHex: curColor)))
+                .frame(width: 15, height: 15)
+                .overlay(Circle().strokeBorder(Color.white.opacity(0.7), lineWidth: 1.3))
+                .frame(width: 22, height: 22)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .popover(isPresented: $showQuickColorPopover, arrowEdge: .top) {
+            ModernHueColorPicker(hex: Binding(
+                get: { curColor },
+                set: { newHex in
+                    controller.activeColorHex = newHex
+                    if conn != nil { controller.setSelectionStrokeColor(newHex) }
+                }
+            ))
+            .padding(12)
+            .frame(width: 236)
+        }
+
+        // Thickness
+        HStack(spacing: 4) {
+            Image(systemName: "lineweight")
+                .font(.system(size: 10))
+                .foregroundStyle(.secondary)
+            Slider(
+                value: Binding(
+                    get: { conn?.lineWidth ?? controller.activeStrokeWidth },
+                    set: { val in
+                        controller.activeStrokeWidth = val
+                        if conn != nil { controller.setSelectionStrokeWidth(val, recordUndo: false) }
+                    }
+                ),
+                in: 1...16
+            )
+            .frame(width: 60)
+            Text("\(Int(round(conn?.lineWidth ?? controller.activeStrokeWidth)))pt")
+                .font(.system(size: 9.5, weight: .semibold).monospacedDigit())
+                .frame(minWidth: 24)
+        }
+
+        Divider().frame(height: 16).opacity(0.3)
+
+        // Curve style
+        HStack(spacing: 2) {
+            arrowCurveBtn(.curved, icon: "scribble.variable", active: curCurve == .curved, tip: l10n.t("arrow.curved"))
+            arrowCurveBtn(.straight, icon: "line.diagonal", active: curCurve == .straight, tip: l10n.t("arrow.straight"))
+            arrowCurveBtn(.elbow, icon: "arrow.turn.down.right", active: curCurve == .elbow, tip: l10n.t("arrow.elbow"))
+        }
+
+        Divider().frame(height: 16).opacity(0.3)
+
+        // Solid / Dashed + live dash spacing slider
+        Button {
+            let next: ConnectionLineStyle = (curStyle == .solid) ? .dashed : .solid
+            controller.setSelectionConnectionStyle(next)
+        } label: {
+            Image(systemName: curStyle == .dashed ? "line.3.horizontal.decrease" : "minus")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(curStyle == .dashed ? Color.pink : Color.primary)
+                .frame(width: 22, height: 22)
+                .background(curStyle == .dashed ? Color.pink.opacity(0.18) : Color.clear, in: RoundedRectangle(cornerRadius: 5))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(l10n.t("arrow.dashed"))
+
+        if curStyle == .dashed {
+            Slider(
+                value: Binding(
+                    get: { controller.selectionCurrentDashSpacing },
+                    set: { controller.setSelectionDashSpacing($0, recordUndo: false) }
+                ),
+                in: 3...32
+            )
+            .frame(width: 52)
+            .help(l10n.t("dash.spacing"))
+        }
+
+        // Stylized organic stroke cycle
+        sketchCycleButton
+
+        Divider().frame(height: 16).opacity(0.3)
+
+        // Start head / Reverse / End head
+        Button {
+            controller.setSelectionConnectionHeads(start: nextHead(after: curStart))
+        } label: {
+            Text(headLabel(curStart, isStart: true))
+                .font(.system(size: 10.5, weight: .semibold).monospaced())
+                .frame(minWidth: 20, minHeight: 20)
+                .background(curStart != .none ? Color.pink.opacity(0.18) : Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 5))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(l10n.t("arrow.start_head"))
+
+        if conn != nil {
+            Button { controller.reverseSelectionConnections() } label: {
+                Image(systemName: "arrow.left.arrow.right")
+                    .font(.system(size: 10, weight: .semibold))
+                    .frame(width: 20, height: 20)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(l10n.t("arrow.reverse"))
+        }
+
+        Button {
+            controller.setSelectionConnectionHeads(end: nextHead(after: curEnd))
+        } label: {
+            Text(headLabel(curEnd, isStart: false))
+                .font(.system(size: 10.5, weight: .semibold).monospaced())
+                .frame(minWidth: 20, minHeight: 20)
+                .background(curEnd != .none ? Color.pink.opacity(0.18) : Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 5))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(l10n.t("arrow.end_head"))
+
+        // Arrow label placement cycle (Along path / Above path / Pill)
+        Button {
+            let next: ArrowLabelPlacement = switch curLabelPlace {
+            case .alongPath: .abovePath
+            case .abovePath: .pill
+            case .pill: .alongPath
+            }
+            controller.setSelectionArrowLabelPlacement(next)
+        } label: {
+            Text(l10n.t("arrow.label_\(curLabelPlace.rawValue)"))
+                .font(.system(size: 9.5, weight: .medium))
+                .padding(.horizontal, 6)
+                .padding(.vertical, 3)
+                .background(Color.primary.opacity(0.07), in: Capsule())
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .help(l10n.t("arrow.label_placement"))
+    }
+
+    @ViewBuilder
+    private var generalInspectorContent: some View {
+        let isShapeTool = (controller.activeTool == .shape || controller.activeTool == .frame)
+        let isTextTool = (controller.activeTool == .plainText || controller.activeTool == .markdown || controller.activeTool == .code)
+        let shapeItem = controller.primarySelectedShapeOrFrame
+
+        // 0. Quick Shape selector when Shape tool is active
+        if controller.activeTool == .shape {
+            HStack(spacing: 3) {
+                ForEach(ShapeKind.allCases, id: \.self) { kind in
+                    let active = controller.activeShapeKind == kind
+                    Button { controller.setSelectionShapeKind(kind) } label: {
+                        Image(systemName: shapeSymbolMini(kind))
+                            .font(.system(size: 11.5, weight: active ? .semibold : .regular))
+                            .foregroundStyle(active ? Color.pink : Color.primary)
+                            .frame(width: 22, height: 22)
+                            .background(active ? Color.pink.opacity(0.2) : Color.clear, in: RoundedRectangle(cornerRadius: 5))
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            Divider().frame(height: 16).opacity(0.3)
+        }
+
+        // 1. Text Size + Alignment (Free Text, Markdown, Code, Shape, Frame)
+        if controller.selectionSupportsTextSize || isTextTool || isShapeTool {
+            HStack(spacing: 4) {
+                Button {
+                    controller.setSelectionFontSize(controller.selectionCurrentFontSize - 2)
+                } label: {
+                    Text("A-")
+                        .font(.system(size: 10, weight: .semibold))
+                        .frame(width: 21, height: 21)
+                        .background(Color.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 5))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                Slider(
+                    value: Binding(
+                        get: { controller.selectionCurrentFontSize },
+                        set: { controller.setSelectionFontSize($0, recordUndo: false) }
+                    ),
+                    in: 9...72
+                )
+                .frame(width: 62)
+
+                Text("\(Int(round(controller.selectionCurrentFontSize)))")
+                    .font(.system(size: 9.5, weight: .semibold).monospacedDigit())
+                    .frame(minWidth: 20)
+
+                Button {
+                    controller.setSelectionFontSize(controller.selectionCurrentFontSize + 2)
+                } label: {
+                    Text("A+")
+                        .font(.system(size: 10, weight: .semibold))
+                        .frame(width: 21, height: 21)
+                        .background(Color.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 5))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+            .help(l10n.t("inspector.text_size"))
+
+            // Text / Frame Title Alignment (Left / Center / Right)
+            HStack(spacing: 2) {
+                alignBtn(.left, icon: "text.alignleft")
+                alignBtn(.center, icon: "text.aligncenter")
+                alignBtn(.right, icon: "text.alignright")
+            }
+            .help(l10n.t("inspector.title_align"))
+        }
+
+        // 2. Stroke / Border thickness + Dashed + Dash spacing + Stylized stroke
+        if controller.selectionSupportsStrokeWidth || isShapeTool {
+            Divider().frame(height: 16).opacity(0.3)
+            HStack(spacing: 4) {
+                Image(systemName: "lineweight")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+                Slider(
+                    value: Binding(
+                        get: { controller.selectionCurrentStrokeWidth },
+                        set: { val in
+                            controller.activeStrokeWidth = val
+                            controller.setSelectionStrokeWidth(val, recordUndo: false)
+                        }
+                    ),
+                    in: 1...20
+                )
+                .frame(width: 62)
+                Text("\(Int(round(controller.selectionCurrentStrokeWidth)))pt")
+                    .font(.system(size: 9.5, weight: .semibold).monospacedDigit())
+                    .frame(minWidth: 24)
+            }
+            .help(l10n.t("inspector.stroke_width"))
+
+            let borderStyle = shapeItem?.borderStyle ?? controller.activeBorderStyle
+            Button {
+                let next: ConnectionLineStyle = (borderStyle == .solid) ? .dashed : .solid
+                controller.setSelectionConnectionStyle(next)
+            } label: {
+                Image(systemName: borderStyle == .dashed ? "line.3.horizontal.decrease" : "minus")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(borderStyle == .dashed ? Color.pink : Color.primary)
+                    .frame(width: 21, height: 21)
+                    .background(borderStyle == .dashed ? Color.pink.opacity(0.18) : Color.clear, in: RoundedRectangle(cornerRadius: 5))
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(l10n.t("arrow.dashed"))
+
+            if borderStyle == .dashed {
+                Slider(
+                    value: Binding(
+                        get: { controller.selectionCurrentDashSpacing },
+                        set: { controller.setSelectionDashSpacing($0, recordUndo: false) }
+                    ),
+                    in: 3...32
+                )
+                .frame(width: 48)
+                .help(l10n.t("dash.spacing"))
+            }
+
+            sketchCycleButton
+        }
+
+        // 3. Shape / Frame Fill & Stroke Color swatches
+        if let shapeItem {
+            Divider().frame(height: 16).opacity(0.3)
+            Button { showFillPopover.toggle() } label: {
+                HStack(spacing: 4) {
+                    RoundedRectangle(cornerRadius: 4)
+                        .fill(Color(nsColor: AxolotlPalette.nsColor(fromHex: shapeItem.colorHex, alpha: CGFloat(max(shapeItem.fillOpacity, 0.15)))))
+                        .frame(width: 13, height: 13)
+                        .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(Color.white.opacity(0.5), lineWidth: 0.9))
+                    Text(l10n.t("inspector.fill"))
+                        .font(.system(size: 10, weight: .medium))
+                }
+                .padding(.horizontal, 6)
+                .padding(.vertical, 3)
+                .background(Color.primary.opacity(0.06), in: Capsule())
+                .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .popover(isPresented: $showFillPopover, arrowEdge: .top) {
+                shapeFillPopover(shapeItem)
+            }
+
+            Button { showStrokePopover.toggle() } label: {
+                Circle()
+                    .strokeBorder(Color(nsColor: AxolotlPalette.nsColor(fromHex: shapeItem.strokeColorHex)), lineWidth: 2.3)
+                    .frame(width: 14, height: 14)
+                    .frame(width: 21, height: 21)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .popover(isPresented: $showStrokePopover, arrowEdge: .top) {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(l10n.t("inspector.stroke_color"))
+                        .font(.system(size: 11, weight: .semibold))
+                    ModernHueColorPicker(hex: Binding(
+                        get: { shapeItem.strokeColorHex },
+                        set: { controller.setSelectionStrokeColor($0) }
+                    ))
+                }
+                .padding(12)
+                .frame(width: 230)
+            }
+        }
+
+        // 4. Modern Animated Z-Order Depth Slider (Back <-> Front)
+        if !controller.selectedItemIDs.isEmpty && controller.visibleLayerCount >= 2 {
+            Divider().frame(height: 16).opacity(0.3)
+            let maxRank = max(1, controller.visibleLayerCount - 1)
+            let currentRank = min(max(controller.selectionLayerRank, 0), maxRank)
+            HStack(spacing: 4) {
+                Button {
+                    withAnimation(.spring(response: 0.25, dampingFraction: 0.78)) {
+                        controller.sendSelectionToBack()
+                    }
+                } label: {
+                    Image(systemName: "square.2.layers.3d.bottom.filled")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(currentRank == 0 ? Color.pink : Color.secondary)
+                        .frame(width: 19, height: 19)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(l10n.t("ctx.send_back"))
+
+                Slider(
+                    value: Binding(
+                        get: { Double(currentRank) },
+                        set: { val in
+                            withAnimation(.spring(response: 0.22, dampingFraction: 0.8)) {
+                                controller.setSelectionLayerRank(Int(round(val)), recordUndo: false)
+                            }
+                        }
+                    ),
+                    in: 0...Double(maxRank),
+                    step: 1
+                )
+                .frame(width: 72)
+                .tint(Color.pink)
+
+                Text("\(currentRank + 1)/\(maxRank + 1)")
+                    .font(.system(size: 9.5, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .frame(minWidth: 24)
+                    .contentTransition(.numericText())
+
+                Button {
+                    withAnimation(.spring(response: 0.25, dampingFraction: 0.78)) {
+                        controller.bringSelectionToFront()
+                    }
+                } label: {
+                    Image(systemName: "square.2.layers.3d.top.filled")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(currentRank == maxRank ? Color.pink : Color.secondary)
+                        .frame(width: 19, height: 19)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(l10n.t("ctx.bring_front"))
+            }
+            .help(l10n.t("inspector.depth_slider"))
+        }
+
+        // 5. Quick Media Actions (Crop, Flip)
+        let hasMedia = controller.project.items.contains {
+            controller.selectedItemIDs.contains($0.id)
+            && ($0.kind == .image || $0.kind == .gif || $0.kind == .video || $0.kind == .livePhoto)
+        }
+        if hasMedia {
+            Divider().frame(height: 16).opacity(0.3)
+            Button { controller.onRequestBeginCrop?() } label: {
+                Image(systemName: "crop")
+                    .font(.system(size: 11))
+                    .frame(width: 22, height: 22)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(l10n.t("ctx.crop"))
+
+            Button { controller.flipSelectionHorizontal() } label: {
+                Image(systemName: "arrow.left.and.right.righttriangle.left.righttriangle.right")
+                    .font(.system(size: 11))
+                    .frame(width: 22, height: 22)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(l10n.t("ctx.flip_h"))
+        }
+    }
+
+    private var sketchCycleButton: some View {
+        let curSketch = controller.selectionCurrentSketchStyle
+        return Button {
+            let next: SketchStyle = switch curSketch {
+            case .clean: .sketchy
+            case .sketchy: .rough
+            case .rough: .clean
+            }
+            controller.setSelectionSketchStyle(next)
+        } label: {
+            HStack(spacing: 3) {
+                Image(systemName: curSketch == .clean ? "square" : "scribble")
+                    .font(.system(size: 10, weight: .semibold))
+                Text(l10n.t("sketch.\(curSketch.rawValue)"))
+                    .font(.system(size: 9.5, weight: .medium))
+            }
+            .foregroundStyle(curSketch == .clean ? Color.primary : Color.pink)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 3)
+            .background(curSketch == .clean ? Color.primary.opacity(0.06) : Color.pink.opacity(0.18), in: Capsule())
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .help(l10n.t("sketch.tooltip"))
+    }
+
+    private func alignBtn(_ align: TextAlignmentMode, icon: String) -> some View {
+        let active = controller.selectionCurrentTitleAlignment == align
+        return Button {
+            controller.setSelectionTitleAlignment(align)
+        } label: {
+            Image(systemName: icon)
+                .font(.system(size: 10, weight: active ? .semibold : .regular))
+                .foregroundStyle(active ? Color.pink : Color.primary)
+                .frame(width: 20, height: 20)
+                .background(active ? Color.pink.opacity(0.18) : Color.clear, in: RoundedRectangle(cornerRadius: 4))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func shapeSymbolMini(_ kind: ShapeKind) -> String {
+        switch kind {
+        case .roundedRect: return "app"
+        case .rectangle: return "rectangle"
+        case .ellipse: return "circle"
+        case .diamond: return "diamond"
+        case .pill: return "capsule"
         }
     }
 
@@ -1892,6 +2202,17 @@ public struct QuickEditorHUD: View {
                                         .buttonStyle(.bordered)
                                         .controlSize(.mini)
                                 }
+
+                                Picker("", selection: Binding(
+                                    get: { item.titleAlignment },
+                                    set: { controller.setSelectionTitleAlignment($0) }
+                                )) {
+                                    Image(systemName: "text.alignleft").tag(TextAlignmentMode.left)
+                                    Image(systemName: "text.aligncenter").tag(TextAlignmentMode.center)
+                                    Image(systemName: "text.alignright").tag(TextAlignmentMode.right)
+                                }
+                                .pickerStyle(.segmented)
+                                .labelsHidden()
                             }
                         }
 
@@ -2209,6 +2530,17 @@ public struct QuickEditorHUD: View {
             .font(.system(size: 11.5))
 
             Picker("", selection: Binding(
+                get: { conn.labelPlacement },
+                set: { controller.setSelectionArrowLabelPlacement($0) }
+            )) {
+                Text(l10n.t("arrow.label_alongPath")).tag(ArrowLabelPlacement.alongPath)
+                Text(l10n.t("arrow.label_abovePath")).tag(ArrowLabelPlacement.abovePath)
+                Text(l10n.t("arrow.label_pill")).tag(ArrowLabelPlacement.pill)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+
+            Picker("", selection: Binding(
                 get: { conn.curveStyle },
                 set: { controller.setSelectionConnectionCurve($0) }
             )) {
@@ -2258,6 +2590,26 @@ public struct QuickEditorHUD: View {
                     ),
                     in: 1...16
                 )
+            }
+
+            if conn.style == .dashed {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text(l10n.t("dash.spacing"))
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Text("\(Int(round(conn.dashSpacing))) pt")
+                            .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+                    }
+                    Slider(
+                        value: Binding(
+                            get: { conn.dashSpacing },
+                            set: { controller.setSelectionDashSpacing($0, recordUndo: false) }
+                        ),
+                        in: 3...32
+                    )
+                }
             }
 
             HStack(spacing: 6) {
@@ -2355,21 +2707,9 @@ public struct BottomToolDockHUD: View {
             toolButton(.hand, icon: "hand.raised", tip: l10n.t("tool.hand"))
             Divider().frame(height: 18).opacity(0.3).padding(.horizontal, 2)
 
-            // Pen tool with quick stroke-width dropdown on second click
-            Button {
-                if controller.activeTool == .pen {
-                    showPenPicker.toggle()
-                } else {
-                    controller.activeTool = .pen
-                }
-            } label: {
-                toolLabel(icon: "pencil.tip", selected: controller.activeTool == .pen, hasDropdown: true)
-            }
-            .buttonStyle(.plain)
-            .help(l10n.t("tool.pen"))
-            .popover(isPresented: $showPenPicker, arrowEdge: .top) {
-                penQuickPopover
-            }
+            // Pen & Eraser tools (options remain permanently visible in the bar above the dock)
+            toolButton(.pen, icon: "pencil.tip", tip: l10n.t("tool.pen"))
+            toolButton(.eraser, icon: "eraser", tip: l10n.t("tool.eraser"))
 
             // Arrow tool with line style & bidirectional dropdown
             Button {

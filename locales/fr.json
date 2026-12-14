@@ -36,6 +36,7 @@
   "tool.select": "Sélection et déplacement (V) · R Pivoter · S Échelle · G Déplacer · K Rogner",
   "tool.hand": "Main / Déplacer la vue (H ou Espace)",
   "tool.pen": "Stylo / Stylet avec pression (P)",
+  "tool.eraser": "Gomme d'encre (E)",
   "tool.arrow": "Flèche / Connecteur (A)",
   "tool.frame": "Cadre / Groupe (F)",
   "tool.shape": "Forme (O)",
@@ -242,5 +243,15 @@
   "qedit.stroke_short": "Contour",
   "qedit.text_short": "Texte",
   "qedit.arrow_title": "Flèche et Connecteur",
-  "qedit.arrow_label_placeholder": "Libellé de la flèche..."
+  "qedit.arrow_label_placeholder": "Libellé de la flèche...",
+
+  "pen.lazy_tooltip": "Lazy Mouse : stabilisateur de tracé à rayon réglable",
+  "pen.eraser_size": "Gomme",
+  "dash.spacing": "Espacement pointillés",
+  "inspector.title_align": "Alignement du titre / texte",
+  "arrow.label_placement": "Placement du libellé de flèche",
+  "arrow.label_alongPath": "Sur le trait",
+  "arrow.label_abovePath": "Au-dessus",
+  "arrow.label_pill": "Pilule",
+  "gesture.toggle_label": "Tap 2/3 doigts Annuler/Rétablir"
 }
