@@ -464,4 +464,43 @@ final class AxolotlCoreTests: XCTestCase {
         }
         XCTAssertTrue(blockedPoints.isEmpty, "Found \(blockedPoints.count) canvas points blocked by non-canvas views: \(blockedPoints.prefix(5))")
     }
+
+    @MainActor
+    func testWindowGeometryPersistenceAndOffscreenFallback() throws {
+        _ = NSApplication.shared
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("AxolotlWindowState-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let store = ProjectStore(rootDirectory: tempDir)
+        let savedState = WindowGeometryState(x: 180, y: 120, width: 980, height: 640, isFullScreen: true, isZoomed: false)
+        var prefs = store.loadPreferences()
+        prefs.lastWindowState = savedState
+        store.savePreferences(prefs)
+
+        let reloaded = store.loadPreferences()
+        XCTAssertEqual(reloaded.lastWindowState, savedState)
+
+        // Matching screen keeps saved origin & size
+        let primary = CGRect(x: 0, y: 0, width: 1512, height: 944)
+        let matched = savedState.resolvedRect(forVisibleScreens: [primary], primaryVisibleFrame: primary)
+        XCTAssertEqual(matched.origin.x, 180, accuracy: 0.5)
+        XCTAssertEqual(matched.origin.y, 120, accuracy: 0.5)
+        XCTAssertEqual(matched.width, 980, accuracy: 0.5)
+        XCTAssertEqual(matched.height, 640, accuracy: 0.5)
+
+        // Disconnected external monitor centers cleanly on primary screen while preserving size
+        let offscreen = WindowGeometryState(x: 3400, y: 200, width: 920, height: 600, isFullScreen: false, isZoomed: false)
+        let fallback = offscreen.resolvedRect(forVisibleScreens: [primary], primaryVisibleFrame: primary)
+        XCTAssertTrue(primary.contains(fallback))
+        XCTAssertEqual(fallback.width, 920, accuracy: 0.5)
+        XCTAssertEqual(fallback.height, 600, accuracy: 0.5)
+
+        // Window controller initializes with persisted non-fullscreen frame
+        let bc = BoardController(store: store)
+        let wc = AxolotlWindowController(boardController: bc)
+        let restored = try XCTUnwrap(wc.window?.frame)
+        XCTAssertEqual(restored.width, 980, accuracy: 2.0)
+        XCTAssertEqual(restored.height, 640, accuracy: 2.0)
+    }
 }

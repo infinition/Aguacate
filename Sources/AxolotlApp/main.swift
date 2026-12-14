@@ -80,6 +80,7 @@ final class AxolotlAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        windowController?.persistCurrentWindowState(immediate: true)
         BoardController.shared.flushPendingSave()
         menuBarController?.uninstall()
     }

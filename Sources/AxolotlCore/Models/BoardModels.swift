@@ -703,6 +703,62 @@ public enum WindowPinMode: String, Codable, CaseIterable, Sendable {
     case alwaysOnBottom
 }
 
+/// Saved window geometry and presentation mode (normal frame, zoomed/maximized, or native full-screen)
+/// persisted across app launches.
+public struct WindowGeometryState: Codable, Equatable, Sendable {
+    public var x: Double
+    public var y: Double
+    public var width: Double
+    public var height: Double
+    public var isFullScreen: Bool
+    public var isZoomed: Bool
+
+    public init(
+        x: Double,
+        y: Double,
+        width: Double,
+        height: Double,
+        isFullScreen: Bool = false,
+        isZoomed: Bool = false
+    ) {
+        self.x = x
+        self.y = y
+        self.width = max(560, width)
+        self.height = max(400, height)
+        self.isFullScreen = isFullScreen
+        self.isZoomed = isZoomed
+    }
+
+    public var rect: CGRect {
+        CGRect(x: x, y: y, width: width, height: height)
+    }
+
+    /// Validates a saved frame against currently connected screen frames, falling back safely
+    /// if an external display was disconnected since last launch.
+    public func resolvedRect(forVisibleScreens screens: [CGRect], primaryVisibleFrame: CGRect) -> CGRect {
+        let clampedW = min(max(CGFloat(width), 560), max(560, primaryVisibleFrame.width))
+        let clampedH = min(max(CGFloat(height), 400), max(400, primaryVisibleFrame.height))
+        let candidate = CGRect(x: x, y: y, width: Double(clampedW), height: Double(clampedH))
+
+        for screen in screens {
+            let intersection = candidate.intersection(screen)
+            if !intersection.isNull && intersection.width >= 120 && intersection.height >= 100 {
+                // Keep window titlebar reachable inside the matched display
+                let fittedW = min(candidate.width, screen.width)
+                let fittedH = min(candidate.height, screen.height)
+                let fittedX = min(max(candidate.minX, screen.minX), screen.maxX - fittedW)
+                let fittedY = min(max(candidate.minY, screen.minY), screen.maxY - fittedH)
+                return CGRect(x: fittedX, y: fittedY, width: fittedW, height: fittedH)
+            }
+        }
+
+        // Saved monitor is no longer connected: center cleanly on primary display keeping saved size
+        let centeredX = primaryVisibleFrame.minX + (primaryVisibleFrame.width - clampedW) / 2.0
+        let centeredY = primaryVisibleFrame.minY + (primaryVisibleFrame.height - clampedH) / 2.0
+        return CGRect(x: centeredX, y: centeredY, width: clampedW, height: clampedH)
+    }
+}
+
 public struct AxolotlPreferences: Codable, Equatable, Sendable {
     public var activeProjectID: String?
     public var language: AppLanguage
@@ -718,6 +774,7 @@ public struct AxolotlPreferences: Codable, Equatable, Sendable {
     public var procreateTapGesturesEnabled: Bool
     public var activeColorHex: String
     public var activeStrokeWidth: Double
+    public var lastWindowState: WindowGeometryState?
 
     public init(
         activeProjectID: String? = nil,
@@ -733,7 +790,8 @@ public struct AxolotlPreferences: Codable, Equatable, Sendable {
         eraserRadius: Double = 18.0,
         procreateTapGesturesEnabled: Bool = true,
         activeColorHex: String = "#F48FB1",
-        activeStrokeWidth: Double = 3.5
+        activeStrokeWidth: Double = 3.5,
+        lastWindowState: WindowGeometryState? = nil
     ) {
         self.activeProjectID = activeProjectID
         self.language = language
@@ -749,13 +807,14 @@ public struct AxolotlPreferences: Codable, Equatable, Sendable {
         self.procreateTapGesturesEnabled = procreateTapGesturesEnabled
         self.activeColorHex = activeColorHex
         self.activeStrokeWidth = activeStrokeWidth
+        self.lastWindowState = lastWindowState
     }
 
     private enum CodingKeys: String, CodingKey {
         case activeProjectID, language, launchAtLogin, isFloatingPureRefMode
         case windowPinMode, masterWindowOpacity, isWindowLocked, dynamicRelayoutOnDrop
         case lazyMouseEnabled, lazyMouseRadius, eraserRadius, procreateTapGesturesEnabled
-        case activeColorHex, activeStrokeWidth
+        case activeColorHex, activeStrokeWidth, lastWindowState
     }
 
     public init(from decoder: Decoder) throws {
@@ -775,5 +834,6 @@ public struct AxolotlPreferences: Codable, Equatable, Sendable {
         procreateTapGesturesEnabled = try c.decodeIfPresent(Bool.self, forKey: .procreateTapGesturesEnabled) ?? true
         activeColorHex = try c.decodeIfPresent(String.self, forKey: .activeColorHex) ?? "#F48FB1"
         activeStrokeWidth = try c.decodeIfPresent(Double.self, forKey: .activeStrokeWidth) ?? 3.5
+        lastWindowState = try c.decodeIfPresent(WindowGeometryState.self, forKey: .lastWindowState)
     }
 }

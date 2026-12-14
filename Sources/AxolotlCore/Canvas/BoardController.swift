@@ -1132,6 +1132,17 @@ public final class BoardController: ObservableObject {
         if !isDemoMode { store.savePreferences(preferences) }
     }
 
+    public func updateWindowState(_ state: WindowGeometryState, immediate: Bool = false) {
+        guard preferences.lastWindowState != state else { return }
+        preferences.lastWindowState = state
+        guard !isDemoMode else { return }
+        if immediate {
+            store.savePreferences(preferences)
+        } else {
+            scheduleSave()
+        }
+    }
+
     public func setLaunchAtLogin(_ enabled: Bool) {
         preferences.launchAtLogin = enabled
         if !isDemoMode { store.savePreferences(preferences) }

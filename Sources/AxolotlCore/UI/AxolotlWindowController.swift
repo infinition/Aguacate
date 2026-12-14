@@ -63,6 +63,9 @@ public final class AxolotlWindowController: NSWindowController, NSWindowDelegate
     private let quickEditorHUD: HUDHostingView<QuickEditorHUD>
     private var cancellables: Set<AnyCancellable> = []
     private var ghostSweepWorkItem: DispatchWorkItem?
+    private var isTransitioningFullScreen: Bool = false
+    private var hasRestoredInitialPresentation: Bool = false
+    private var lastNonFullScreenFrame: NSRect = .zero
 
     public init(boardController: BoardController) {
         self.boardController = boardController
@@ -89,12 +92,19 @@ public final class AxolotlWindowController: NSWindowController, NSWindowDelegate
         )
 
         let screenFrame = NSScreen.main?.visibleFrame ?? NSRect(x: 100, y: 100, width: 1280, height: 820)
-        let initialRect = NSRect(
+        let defaultRect = NSRect(
             x: screenFrame.minX + 60,
             y: screenFrame.minY + 40,
             width: min(1360, screenFrame.width - 120),
             height: min(860, screenFrame.height - 80)
         )
+        let initialRect: NSRect
+        if let saved = boardController.preferences.lastWindowState {
+            let visibleScreens = NSScreen.screens.map(\.visibleFrame)
+            initialRect = saved.resolvedRect(forVisibleScreens: visibleScreens, primaryVisibleFrame: screenFrame)
+        } else {
+            initialRect = defaultRect
+        }
 
         let win = NSWindow(
             contentRect: initialRect,
@@ -102,6 +112,8 @@ public final class AxolotlWindowController: NSWindowController, NSWindowDelegate
             backing: .buffered,
             defer: false
         )
+        // setFrame ensures exact screen coordinates (origin + frame size including titlebar) match last close
+        win.setFrame(initialRect, display: false)
         win.title = "Axolotl"
         win.titleVisibility = .hidden
         win.titlebarAppearsTransparent = true
@@ -113,6 +125,7 @@ public final class AxolotlWindowController: NSWindowController, NSWindowDelegate
         win.minSize = NSSize(width: 560, height: 400)
 
         super.init(window: win)
+        self.lastNonFullScreenFrame = initialRect
         win.delegate = self
 
         let container = CanvasContainerView(frame: win.contentLayoutRect)
@@ -255,6 +268,37 @@ public final class AxolotlWindowController: NSWindowController, NSWindowDelegate
         window?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         window?.makeFirstResponder(canvasView)
+        restoreInitialPresentationIfNeeded()
+    }
+
+    private func restoreInitialPresentationIfNeeded() {
+        guard !hasRestoredInitialPresentation else { return }
+        hasRestoredInitialPresentation = true
+        guard let saved = boardController.preferences.lastWindowState, let win = window else { return }
+        if saved.isFullScreen && !win.styleMask.contains(.fullScreen) {
+            DispatchQueue.main.async { [weak win] in
+                guard let win, !win.styleMask.contains(.fullScreen) else { return }
+                win.toggleFullScreen(nil)
+            }
+        }
+    }
+
+    public func persistCurrentWindowState(immediate: Bool = false) {
+        guard let win = window else { return }
+        let inFullScreen = win.styleMask.contains(.fullScreen) || boardController.isFullScreenSpace
+        if !inFullScreen && !isTransitioningFullScreen && win.frame.width >= 560 && win.frame.height >= 400 {
+            lastNonFullScreenFrame = win.frame
+        }
+        let frameToSave = lastNonFullScreenFrame.width >= 560 ? lastNonFullScreenFrame : win.frame
+        let state = WindowGeometryState(
+            x: Double(frameToSave.origin.x),
+            y: Double(frameToSave.origin.y),
+            width: Double(frameToSave.size.width),
+            height: Double(frameToSave.size.height),
+            isFullScreen: inFullScreen,
+            isZoomed: !inFullScreen && win.isZoomed
+        )
+        boardController.updateWindowState(state, immediate: immediate)
     }
 
     /// Removes any invisible or lingering SwiftUI `_NSPopoverWindow` child windows that macOS
@@ -390,7 +434,15 @@ public final class AxolotlWindowController: NSWindowController, NSWindowDelegate
         [.fullScreen, .autoHideMenuBar, .autoHideToolbar]
     }
 
+    public func windowWillEnterFullScreen(_ notification: Notification) {
+        if let win = window, !win.styleMask.contains(.fullScreen) {
+            lastNonFullScreenFrame = win.frame
+        }
+        isTransitioningFullScreen = true
+    }
+
     public func windowDidEnterFullScreen(_ notification: Notification) {
+        isTransitioningFullScreen = false
         boardController.isFullScreenSpace = true
         window?.standardWindowButton(.closeButton)?.isHidden = true
         window?.standardWindowButton(.miniaturizeButton)?.isHidden = true
@@ -401,9 +453,15 @@ public final class AxolotlWindowController: NSWindowController, NSWindowDelegate
         window?.contentView?.layoutSubtreeIfNeeded()
         canvasView.updateTrackingAreas()
         canvasView.needsDisplay = true
+        persistCurrentWindowState(immediate: true)
+    }
+
+    public func windowWillExitFullScreen(_ notification: Notification) {
+        isTransitioningFullScreen = true
     }
 
     public func windowDidExitFullScreen(_ notification: Notification) {
+        isTransitioningFullScreen = false
         boardController.isFullScreenSpace = false
         window?.standardWindowButton(.closeButton)?.isHidden = false
         window?.standardWindowButton(.miniaturizeButton)?.isHidden = false
@@ -414,11 +472,17 @@ public final class AxolotlWindowController: NSWindowController, NSWindowDelegate
         window?.contentView?.layoutSubtreeIfNeeded()
         canvasView.updateTrackingAreas()
         canvasView.needsDisplay = true
+        persistCurrentWindowState(immediate: true)
+    }
+
+    public func windowDidMove(_ notification: Notification) {
+        persistCurrentWindowState(immediate: false)
     }
 
     public func windowDidResize(_ notification: Notification) {
         canvasView.updateTrackingAreas()
         sweepGhostChildWindows()
+        persistCurrentWindowState(immediate: false)
     }
 
     public func windowDidResignKey(_ notification: Notification) {
@@ -426,6 +490,7 @@ public final class AxolotlWindowController: NSWindowController, NSWindowDelegate
     }
 
     public func windowWillClose(_ notification: Notification) {
+        persistCurrentWindowState(immediate: true)
         canvasView.stopAllHoverPlayback()
         boardController.flushPendingSave()
     }
