@@ -339,7 +339,14 @@ final class AxolotlCoreTests: XCTestCase {
 
         ctrl.selectedConnectionIDs = [ctrl.project.connections[0].id]
         ctrl.setSelectionArrowLabelFontSize(22)
+        ctrl.setSelectionArrowLabelColor("#FECA57")
         XCTAssertEqual(ctrl.project.connections[0].labelFontSize, 22, accuracy: 0.01)
+        XCTAssertEqual(ctrl.project.connections[0].labelColorHex, "#FECA57")
+
+        // Independent text color on frame/shape
+        ctrl.selectedItemIDs = [b.id]
+        ctrl.setSelectionTextColor("#1DD1A1")
+        XCTAssertEqual(ctrl.project.items.first(where: { $0.id == b.id })?.textColorHex, "#1DD1A1")
 
         let closedStroke = InkStroke(
             points: [InkPoint(x: 0, y: 0), InkPoint(x: 50, y: 0), InkPoint(x: 50, y: 50), InkPoint(x: 0, y: 50)],

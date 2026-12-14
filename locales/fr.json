@@ -225,7 +225,8 @@
   "inspector.fill_title": "Fond de forme / cadre",
   "inspector.fill_tooltip": "Couleur de fond, opacité et image de fond",
   "inspector.fill_opacity": "Opacité du fond",
-  "inspector.stroke_color": "Couleur du contour",
+  "inspector.stroke_color": "Couleur du contour / ligne",
+  "inspector.text_color": "Couleur du texte / libellé",
   "inspector.bg_image": "Image de fond...",
   "inspector.bg_image_clear": "Retirer",
 

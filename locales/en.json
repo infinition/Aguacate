@@ -225,7 +225,8 @@
   "inspector.fill_title": "Shape / Frame Fill",
   "inspector.fill_tooltip": "Background color, opacity, and background image",
   "inspector.fill_opacity": "Fill opacity",
-  "inspector.stroke_color": "Border / Stroke color",
+  "inspector.stroke_color": "Border / Line color",
+  "inspector.text_color": "Text / Label color",
   "inspector.bg_image": "Background image...",
   "inspector.bg_image_clear": "Remove",
 

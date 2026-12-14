@@ -77,16 +77,31 @@ public final class AxolotlWindowController: NSWindowController, NSWindowDelegate
         container.autoresizingMask = [.width, .height]
         container.wantsLayer = true
 
-        canvasView.frame = container.bounds
-        canvasView.autoresizingMask = [.width, .height]
+        canvasView.translatesAutoresizingMaskIntoConstraints = false
         container.addSubview(canvasView)
 
-        for hudView in [topLeftHUD, topRightHUD, bottomDockHUD, selectionInspectorHUD, bottomZoomHUD, layersPanelHUD, backpackPanelHUD, commandPaletteHUD, quickEditorHUD] as [NSView] {
+        let allHUDs: [NSView] = [
+            topLeftHUD, topRightHUD, bottomDockHUD, selectionInspectorHUD,
+            bottomZoomHUD, layersPanelHUD, backpackPanelHUD, commandPaletteHUD, quickEditorHUD
+        ]
+        for hudView in allHUDs {
             hudView.translatesAutoresizingMaskIntoConstraints = false
             hudView.wantsLayer = true
             hudView.layer?.backgroundColor = NSColor.clear.cgColor
+            hudView.setContentHuggingPriority(.required, for: .horizontal)
+            hudView.setContentHuggingPriority(.required, for: .vertical)
             container.addSubview(hudView)
         }
+        topLeftHUD.sizingOptions = [.intrinsicContentSize]
+        topRightHUD.sizingOptions = [.intrinsicContentSize]
+        bottomDockHUD.sizingOptions = [.intrinsicContentSize]
+        selectionInspectorHUD.sizingOptions = [.intrinsicContentSize]
+        bottomZoomHUD.sizingOptions = [.intrinsicContentSize]
+        layersPanelHUD.sizingOptions = [.intrinsicContentSize]
+        backpackPanelHUD.sizingOptions = [.intrinsicContentSize]
+        commandPaletteHUD.sizingOptions = [.intrinsicContentSize]
+        quickEditorHUD.sizingOptions = [.intrinsicContentSize]
+
         layersPanelHUD.isHidden = true
         backpackPanelHUD.isHidden = true
         commandPaletteHUD.isHidden = true
@@ -95,9 +110,14 @@ public final class AxolotlWindowController: NSWindowController, NSWindowDelegate
 
         win.contentView = container
 
-        // Always keep top HUD pills 40 pt below the window's top edge so macOS's 28 pt
-        // full-screen titlebar / menu bar strip can NEVER overlap or hide top controls.
+        // Pin canvasView via Auto Layout to all 4 edges of container so full-screen transitions
+        // never leave an unclickable dead zone at the top of the screen.
         NSLayoutConstraint.activate([
+            canvasView.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            canvasView.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            canvasView.topAnchor.constraint(equalTo: container.topAnchor),
+            canvasView.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+
             topLeftHUD.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 14),
             topLeftHUD.topAnchor.constraint(equalTo: container.topAnchor, constant: 40),
 
@@ -248,6 +268,10 @@ public final class AxolotlWindowController: NSWindowController, NSWindowDelegate
         window?.standardWindowButton(.closeButton)?.isHidden = true
         window?.standardWindowButton(.miniaturizeButton)?.isHidden = true
         window?.standardWindowButton(.zoomButton)?.isHidden = true
+        window?.contentView?.needsLayout = true
+        window?.contentView?.layoutSubtreeIfNeeded()
+        canvasView.updateTrackingAreas()
+        canvasView.needsDisplay = true
     }
 
     public func windowDidExitFullScreen(_ notification: Notification) {
@@ -256,6 +280,14 @@ public final class AxolotlWindowController: NSWindowController, NSWindowDelegate
         window?.standardWindowButton(.miniaturizeButton)?.isHidden = false
         window?.standardWindowButton(.zoomButton)?.isHidden = false
         applyWindowAppearance()
+        window?.contentView?.needsLayout = true
+        window?.contentView?.layoutSubtreeIfNeeded()
+        canvasView.updateTrackingAreas()
+        canvasView.needsDisplay = true
+    }
+
+    public func windowDidResize(_ notification: Notification) {
+        canvasView.updateTrackingAreas()
     }
 
     public func windowDidResignKey(_ notification: Notification) {

@@ -22,6 +22,7 @@ public final class BoardController: ObservableObject {
     @Published public var activeEndHead: ArrowHeadStyle = .arrow
     @Published public var activeArrowLabelPlacement: ArrowLabelPlacement = .alongPath
     @Published public var activeArrowLabelFontSize: Double = 12.0
+    @Published public var activeArrowLabelColorHex: String = "#F3F5F9"
     @Published public var activeTitleAlignment: TextAlignmentMode = .left
     @Published public var activeBorderStyle: ConnectionLineStyle = .solid
 
@@ -333,6 +334,27 @@ public final class BoardController: ObservableObject {
         if recordUndo { pushUndoSnapshot() }
         for idx in project.connections.indices where selectedConnectionIDs.contains(project.connections[idx].id) {
             project.connections[idx].labelFontSize = clamped
+        }
+        scheduleSave()
+        onCanvasNeedsRedraw?()
+    }
+
+    public func setSelectionArrowLabelColor(_ hex: String) {
+        activeArrowLabelColorHex = hex
+        guard !selectedConnectionIDs.isEmpty else { return }
+        pushUndoSnapshot()
+        for idx in project.connections.indices where selectedConnectionIDs.contains(project.connections[idx].id) {
+            project.connections[idx].labelColorHex = hex
+        }
+        scheduleSave()
+        onCanvasNeedsRedraw?()
+    }
+
+    public func setSelectionTextColor(_ hex: String) {
+        guard !selectedItemIDs.isEmpty else { return }
+        pushUndoSnapshot()
+        for idx in project.items.indices where selectedItemIDs.contains(project.items[idx].id) && !project.items[idx].isLocked {
+            project.items[idx].textColorHex = hex
         }
         scheduleSave()
         onCanvasNeedsRedraw?()

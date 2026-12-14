@@ -331,6 +331,7 @@ public final class InfiniteCanvasView: NSView {
             return
         }
         controller.pushUndoSnapshot()
+        let preservedZ = controller.project.items[idx].zIndex
         let norm = session.cropNorm
         let f = session.fullWorldRect
         controller.project.items[idx].normalizedCropRect = norm
@@ -338,6 +339,7 @@ public final class InfiniteCanvasView: NSView {
         controller.project.items[idx].y = Double(f.minY + norm.minY * f.height)
         controller.project.items[idx].width = max(40.0, Double(norm.width * f.width))
         controller.project.items[idx].height = max(32.0, Double(norm.height * f.height))
+        controller.project.items[idx].zIndex = preservedZ
         cropSession = nil
         controller.scheduleSave()
         needsDisplay = true
@@ -2115,6 +2117,7 @@ public final class InfiniteCanvasView: NSView {
                     curveStyle: controller.activeConnectionCurve,
                     sketchStyle: controller.activeSketchStyle,
                     labelFontSize: controller.activeArrowLabelFontSize,
+                    labelColorHex: controller.activeArrowLabelColorHex,
                     labelPlacement: controller.activeArrowLabelPlacement,
                     hasEndArrow: controller.activeEndHead != .none,
                     hasStartArrow: controller.activeStartHead != .none,
@@ -2171,6 +2174,7 @@ public final class InfiniteCanvasView: NSView {
                 height: Double(rect.height),
                 colorHex: kind == .frame ? controller.activeColorHex : "#242B3D",
                 strokeColorHex: controller.activeColorHex,
+                textColorHex: kind == .frame ? controller.activeColorHex : "#F3F5F9",
                 sketchStyle: controller.activeSketchStyle,
                 title: kind == .frame ? L10n.shared.t("item.frame_default_title") : L10n.shared.t("item.shape_default_title"),
                 shapeKind: controller.activeShapeKind,
@@ -2713,9 +2717,35 @@ public final class InfiniteCanvasView: NSView {
         NSCursor.arrow.set()
     }
 
+    /// Click-through aware item hit-testing:
+    /// Always lets users click through a `.frame` interior to reach photos, text, or shapes behind it,
+    /// while still allowing grabbing a `.frame` via its title header, its border, or empty interior space.
     private func topItem(at worldPoint: CGPoint) -> BoardItem? {
-        let sorted = controller.project.items.filter { !$0.isHidden }.sorted { $0.zIndex > $1.zIndex }
-        return sorted.first { BoardLayoutEngine.contains(worldPoint: worldPoint, in: $0) }
+        let visible = controller.project.items.filter { !$0.isHidden }
+        let nonFrames = visible.filter { $0.kind != .frame }.sorted { $0.zIndex > $1.zIndex }
+        let frames = visible.filter { $0.kind == .frame }.sorted { $0.zIndex > $1.zIndex }
+
+        // If user explicitly clicked the title strip or outer border of a frame above everything, select the frame
+        let borderHitWorld = 10.0 / max(controller.project.viewport.zoom, 0.25)
+        let titleBarWorld = 28.0 / max(controller.project.viewport.zoom, 0.25)
+        let topNonFrame = nonFrames.first { BoardLayoutEngine.contains(worldPoint: worldPoint, in: $0) }
+        let topFrame = frames.first { BoardLayoutEngine.contains(worldPoint: worldPoint, in: $0) }
+
+        if let f = topFrame {
+            let local = BoardLayoutEngine.worldToItemLocal(worldPoint, item: f)
+            let onBorder = abs(abs(Double(local.x)) - f.width / 2.0) <= borderHitWorld
+                || abs(abs(Double(local.y)) - f.height / 2.0) <= borderHitWorld
+            let onHeader = !f.title.isEmpty && (Double(local.y) <= -f.height / 2.0 + titleBarWorld)
+            if (onBorder || onHeader) && (topNonFrame == nil || f.zIndex >= topNonFrame!.zIndex) {
+                return f
+            }
+        }
+
+        // Otherwise always click through frame interiors to hit photos, text, shapes, or notes underneath
+        if let hit = topNonFrame {
+            return hit
+        }
+        return topFrame
     }
 
     private func findMagneticSnap(atWorldPoint worldPt: CGPoint, excludingItemID: String?) -> SnapCandidate? {
@@ -3287,9 +3317,10 @@ public final class InfiniteCanvasView: NSView {
             if !item.title.isEmpty {
                 let titleSize = CGFloat(item.fontSize ?? 13.0)
                 let para = paragraphStyle(for: item.titleAlignment)
+                let titleColor = AxolotlPalette.nsColor(fromHex: item.textColorHex)
                 let attrs: [NSAttributedString.Key: Any] = [
                     .font: NSFont.systemFont(ofSize: titleSize, weight: .semibold),
-                    .foregroundColor: accent.withAlphaComponent(0.95),
+                    .foregroundColor: titleColor.withAlphaComponent(0.95),
                     .paragraphStyle: para
                 ]
                 let titleRect = CGRect(x: lr.minX + 12, y: lr.minY + 8, width: max(20, lr.width - 24), height: titleSize + 8)
@@ -3685,13 +3716,14 @@ public final class InfiniteCanvasView: NSView {
                 vc2: vc2,
                 elbowView: elbowView
             )
+            let labelCol = AxolotlPalette.nsColor(fromHex: conn.labelColorHex ?? conn.colorHex)
             drawArrowLabel(
                 conn.label,
                 at: mid,
                 tangentAngle: tangentAngle,
                 placement: conn.labelPlacement,
                 labelFontSize: CGFloat(conn.labelFontSize),
-                color: color,
+                color: labelCol,
                 zoom: zoom,
                 cg: cg
             )

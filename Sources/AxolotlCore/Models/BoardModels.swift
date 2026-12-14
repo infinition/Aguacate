@@ -356,6 +356,7 @@ public struct BoardConnection: Codable, Identifiable, Equatable, Sendable {
     public var sketchStyle: SketchStyle
     public var label: String
     public var labelFontSize: Double
+    public var labelColorHex: String?
     public var labelPlacement: ArrowLabelPlacement
     public var hasEndArrow: Bool
     public var hasStartArrow: Bool
@@ -380,6 +381,7 @@ public struct BoardConnection: Codable, Identifiable, Equatable, Sendable {
         sketchStyle: SketchStyle = .clean,
         label: String = "",
         labelFontSize: Double = 12.0,
+        labelColorHex: String? = nil,
         labelPlacement: ArrowLabelPlacement = .alongPath,
         hasEndArrow: Bool = true,
         hasStartArrow: Bool = false,
@@ -403,6 +405,7 @@ public struct BoardConnection: Codable, Identifiable, Equatable, Sendable {
         self.sketchStyle = sketchStyle
         self.label = label
         self.labelFontSize = min(max(labelFontSize, 8.0), 64.0)
+        self.labelColorHex = labelColorHex
         self.labelPlacement = labelPlacement
         let resolvedStart = startHead ?? (hasStartArrow ? .arrow : .none)
         let resolvedEnd = endHead ?? (hasEndArrow ? .arrow : .none)
@@ -415,7 +418,7 @@ public struct BoardConnection: Codable, Identifiable, Equatable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case id, fromItemID, toItemID, fromAnchor, toAnchor
         case startX, startY, endX, endY, colorHex, lineWidth
-        case style, dashSpacing, curveStyle, sketchStyle, label, labelFontSize, labelPlacement
+        case style, dashSpacing, curveStyle, sketchStyle, label, labelFontSize, labelColorHex, labelPlacement
         case hasEndArrow, hasStartArrow, startHead, endHead
     }
 
@@ -438,6 +441,7 @@ public struct BoardConnection: Codable, Identifiable, Equatable, Sendable {
         sketchStyle = try c.decodeIfPresent(SketchStyle.self, forKey: .sketchStyle) ?? .clean
         label = try c.decodeIfPresent(String.self, forKey: .label) ?? ""
         labelFontSize = min(max(try c.decodeIfPresent(Double.self, forKey: .labelFontSize) ?? 12.0, 8.0), 64.0)
+        labelColorHex = try c.decodeIfPresent(String.self, forKey: .labelColorHex)
         labelPlacement = try c.decodeIfPresent(ArrowLabelPlacement.self, forKey: .labelPlacement) ?? .alongPath
         let legacyEnd = try c.decodeIfPresent(Bool.self, forKey: .hasEndArrow) ?? true
         let legacyStart = try c.decodeIfPresent(Bool.self, forKey: .hasStartArrow) ?? false

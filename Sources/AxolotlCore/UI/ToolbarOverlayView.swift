@@ -1314,6 +1314,7 @@ public struct SelectionInspectorHUD: View {
     @ObservedObject var l10n: L10n = .shared
     @State private var showFillPopover = false
     @State private var showStrokePopover = false
+    @State private var showTextColorPopover = false
     @State private var showQuickColorPopover = false
     @State private var showStrokeFillPopover = false
 
@@ -1481,7 +1482,7 @@ public struct SelectionInspectorHUD: View {
         let curLabelPlace = conn?.labelPlacement ?? controller.activeArrowLabelPlacement
         let curColor = conn?.colorHex ?? controller.activeColorHex
 
-        // Color swatch
+        // Line color swatch + independent label text color swatch
         Button { showQuickColorPopover.toggle() } label: {
             Circle()
                 .fill(Color(nsColor: AxolotlPalette.nsColor(fromHex: curColor)))
@@ -1491,14 +1492,43 @@ public struct SelectionInspectorHUD: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .help(l10n.t("inspector.stroke_color"))
         .popover(isPresented: $showQuickColorPopover, arrowEdge: .top) {
-            ModernHueColorPicker(hex: Binding(
-                get: { curColor },
-                set: { newHex in
-                    controller.activeColorHex = newHex
-                    if conn != nil { controller.setSelectionStrokeColor(newHex) }
-                }
-            ))
+            VStack(alignment: .leading, spacing: 8) {
+                Text(l10n.t("inspector.stroke_color"))
+                    .font(.system(size: 11, weight: .semibold))
+                ModernHueColorPicker(hex: Binding(
+                    get: { curColor },
+                    set: { newHex in
+                        controller.activeColorHex = newHex
+                        if conn != nil { controller.setSelectionStrokeColor(newHex) }
+                    }
+                ))
+            }
+            .padding(12)
+            .frame(width: 236)
+        }
+
+        let curLabelColor = conn?.labelColorHex ?? conn?.colorHex ?? controller.activeArrowLabelColorHex
+        Button { showTextColorPopover.toggle() } label: {
+            Text("A")
+                .font(.system(size: 11, weight: .bold))
+                .foregroundStyle(Color(nsColor: AxolotlPalette.nsColor(fromHex: curLabelColor)))
+                .frame(width: 21, height: 21)
+                .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 5))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(l10n.t("inspector.text_color"))
+        .popover(isPresented: $showTextColorPopover, arrowEdge: .top) {
+            VStack(alignment: .leading, spacing: 8) {
+                Text(l10n.t("inspector.text_color"))
+                    .font(.system(size: 11, weight: .semibold))
+                ModernHueColorPicker(hex: Binding(
+                    get: { curLabelColor },
+                    set: { controller.setSelectionArrowLabelColor($0) }
+                ))
+            }
             .padding(12)
             .frame(width: 236)
         }
@@ -1890,6 +1920,7 @@ public struct SelectionInspectorHUD: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .help(l10n.t("inspector.stroke_color"))
             .popover(isPresented: $showStrokePopover, arrowEdge: .top) {
                 VStack(alignment: .leading, spacing: 8) {
                     Text(l10n.t("inspector.stroke_color"))
@@ -1897,6 +1928,29 @@ public struct SelectionInspectorHUD: View {
                     ModernHueColorPicker(hex: Binding(
                         get: { shapeItem.strokeColorHex },
                         set: { controller.setSelectionStrokeColor($0) }
+                    ))
+                }
+                .padding(12)
+                .frame(width: 230)
+            }
+
+            Button { showTextColorPopover.toggle() } label: {
+                Text("A")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(Color(nsColor: AxolotlPalette.nsColor(fromHex: shapeItem.textColorHex)))
+                    .frame(width: 21, height: 21)
+                    .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 5))
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(l10n.t("inspector.text_color"))
+            .popover(isPresented: $showTextColorPopover, arrowEdge: .top) {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(l10n.t("inspector.text_color"))
+                        .font(.system(size: 11, weight: .semibold))
+                    ModernHueColorPicker(hex: Binding(
+                        get: { shapeItem.textColorHex },
+                        set: { controller.setSelectionTextColor($0) }
                     ))
                 }
                 .padding(12)
@@ -2148,6 +2202,7 @@ public struct QuickEditorHUD: View {
 
     @State private var tab: EditorTab = .content
     @State private var colorTarget: ColorTarget = .fill
+    @State private var arrowColorTarget: ColorTarget = .stroke
 
     public init(controller: BoardController) {
         self.controller = controller
@@ -2778,9 +2833,26 @@ public struct QuickEditorHUD: View {
                 .frame(width: 68)
             }
 
+            Picker("", selection: $arrowColorTarget) {
+                Text(l10n.t("qedit.stroke_short")).tag(ColorTarget.stroke)
+                Text(l10n.t("qedit.text_short")).tag(ColorTarget.text)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+
             ModernHueColorPicker(hex: Binding(
-                get: { conn.colorHex },
-                set: { controller.setSelectionStrokeColor($0) }
+                get: {
+                    arrowColorTarget == .text
+                        ? (conn.labelColorHex ?? conn.colorHex)
+                        : conn.colorHex
+                },
+                set: { newHex in
+                    if arrowColorTarget == .text {
+                        controller.setSelectionArrowLabelColor(newHex)
+                    } else {
+                        controller.setSelectionStrokeColor(newHex)
+                    }
+                }
             ))
 
             HStack {
