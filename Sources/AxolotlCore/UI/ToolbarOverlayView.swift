@@ -2,6 +2,17 @@ import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
+/// Non-isolated helper so Swift 6.0 does not infer `@MainActor` onto NSItemProvider's data completion handler.
+private func makeBackpackItemProvider(assetID: String, typeIdentifier: String) -> NSItemProvider {
+    let provider = NSItemProvider()
+    let payload = Data(assetID.utf8)
+    provider.registerDataRepresentation(forTypeIdentifier: typeIdentifier, visibility: .ownProcess) { completion in
+        completion(payload, nil)
+        return nil
+    }
+    return provider
+}
+
 // MARK: - Top-Left Project & Appearance Pill
 
 public struct TopLeftProjectHUD: View {
@@ -1116,12 +1127,7 @@ public struct BackpackPanelHUD: View {
         .padding(6)
         .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
         .onDrag {
-            let provider = NSItemProvider()
-            provider.registerDataRepresentation(forTypeIdentifier: axolotlBackpackPasteboardType.rawValue, visibility: .ownProcess) { completion in
-                completion(Data(asset.id.utf8), nil)
-                return nil
-            }
-            return provider
+            makeBackpackItemProvider(assetID: asset.id, typeIdentifier: axolotlBackpackPasteboardType.rawValue)
         }
     }
 
