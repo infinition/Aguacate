@@ -250,8 +250,12 @@
   "dash.spacing": "Espacement pointillés",
   "inspector.title_align": "Alignement du titre / texte",
   "arrow.label_placement": "Placement du libellé de flèche",
+  "arrow.label_size": "Taille du libellé",
   "arrow.label_alongPath": "Sur le trait",
   "arrow.label_abovePath": "Au-dessus",
   "arrow.label_pill": "Pilule",
+  "stroke.fill_title": "Remplissage de forme dessinée",
+  "stroke.fill_tooltip": "Remplir cette forme dessinée à la main avec une couleur et opacité",
+  "stroke.fill_apply": "Remplir",
   "gesture.toggle_label": "Tap 2/3 doigts Annuler/Rétablir"
 }

@@ -21,6 +21,7 @@ public final class BoardController: ObservableObject {
     @Published public var activeStartHead: ArrowHeadStyle = .none
     @Published public var activeEndHead: ArrowHeadStyle = .arrow
     @Published public var activeArrowLabelPlacement: ArrowLabelPlacement = .alongPath
+    @Published public var activeArrowLabelFontSize: Double = 12.0
     @Published public var activeTitleAlignment: TextAlignmentMode = .left
     @Published public var activeBorderStyle: ConnectionLineStyle = .solid
 
@@ -320,6 +321,59 @@ public final class BoardController: ObservableObject {
         pushUndoSnapshot()
         for idx in project.connections.indices where selectedConnectionIDs.contains(project.connections[idx].id) {
             project.connections[idx].labelPlacement = placement
+        }
+        scheduleSave()
+        onCanvasNeedsRedraw?()
+    }
+
+    public func setSelectionArrowLabelFontSize(_ size: Double, recordUndo: Bool = false) {
+        let clamped = min(max(size, 8.0), 64.0)
+        activeArrowLabelFontSize = clamped
+        guard !selectedConnectionIDs.isEmpty else { return }
+        if recordUndo { pushUndoSnapshot() }
+        for idx in project.connections.indices where selectedConnectionIDs.contains(project.connections[idx].id) {
+            project.connections[idx].labelFontSize = clamped
+        }
+        scheduleSave()
+        onCanvasNeedsRedraw?()
+    }
+
+    public var primarySelectedStroke: InkStroke? {
+        guard let sid = selectedStrokeIDs.first else { return nil }
+        return project.strokes.first(where: { $0.id == sid })
+    }
+
+    public func setSelectedStrokeFill(colorHex: String?, opacity: Double? = nil, recordUndo: Bool = true) {
+        guard !selectedStrokeIDs.isEmpty else { return }
+        if recordUndo { pushUndoSnapshot() }
+        for idx in project.strokes.indices where selectedStrokeIDs.contains(project.strokes[idx].id) {
+            if let colorHex {
+                project.strokes[idx].isClosed = true
+                project.strokes[idx].fillColorHex = colorHex
+                if let opacity {
+                    project.strokes[idx].fillOpacity = min(max(opacity, 0.0), 1.0)
+                } else if project.strokes[idx].fillOpacity < 0.05 {
+                    project.strokes[idx].fillOpacity = 0.45
+                }
+            } else {
+                project.strokes[idx].fillColorHex = nil
+                project.strokes[idx].fillOpacity = 0.0
+            }
+        }
+        scheduleSave()
+        onCanvasNeedsRedraw?()
+    }
+
+    public func setSelectedStrokeFillOpacity(_ opacity: Double, recordUndo: Bool = false) {
+        let clamped = min(max(opacity, 0.0), 1.0)
+        guard !selectedStrokeIDs.isEmpty else { return }
+        if recordUndo { pushUndoSnapshot() }
+        for idx in project.strokes.indices where selectedStrokeIDs.contains(project.strokes[idx].id) {
+            project.strokes[idx].isClosed = true
+            if project.strokes[idx].fillColorHex == nil {
+                project.strokes[idx].fillColorHex = project.strokes[idx].colorHex
+            }
+            project.strokes[idx].fillOpacity = clamped
         }
         scheduleSave()
         onCanvasNeedsRedraw?()

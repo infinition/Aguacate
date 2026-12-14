@@ -355,6 +355,7 @@ public struct BoardConnection: Codable, Identifiable, Equatable, Sendable {
     public var curveStyle: ConnectionCurveStyle
     public var sketchStyle: SketchStyle
     public var label: String
+    public var labelFontSize: Double
     public var labelPlacement: ArrowLabelPlacement
     public var hasEndArrow: Bool
     public var hasStartArrow: Bool
@@ -378,6 +379,7 @@ public struct BoardConnection: Codable, Identifiable, Equatable, Sendable {
         curveStyle: ConnectionCurveStyle = .curved,
         sketchStyle: SketchStyle = .clean,
         label: String = "",
+        labelFontSize: Double = 12.0,
         labelPlacement: ArrowLabelPlacement = .alongPath,
         hasEndArrow: Bool = true,
         hasStartArrow: Bool = false,
@@ -400,6 +402,7 @@ public struct BoardConnection: Codable, Identifiable, Equatable, Sendable {
         self.curveStyle = curveStyle
         self.sketchStyle = sketchStyle
         self.label = label
+        self.labelFontSize = min(max(labelFontSize, 8.0), 64.0)
         self.labelPlacement = labelPlacement
         let resolvedStart = startHead ?? (hasStartArrow ? .arrow : .none)
         let resolvedEnd = endHead ?? (hasEndArrow ? .arrow : .none)
@@ -412,7 +415,7 @@ public struct BoardConnection: Codable, Identifiable, Equatable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case id, fromItemID, toItemID, fromAnchor, toAnchor
         case startX, startY, endX, endY, colorHex, lineWidth
-        case style, dashSpacing, curveStyle, sketchStyle, label, labelPlacement
+        case style, dashSpacing, curveStyle, sketchStyle, label, labelFontSize, labelPlacement
         case hasEndArrow, hasStartArrow, startHead, endHead
     }
 
@@ -434,6 +437,7 @@ public struct BoardConnection: Codable, Identifiable, Equatable, Sendable {
         curveStyle = try c.decodeIfPresent(ConnectionCurveStyle.self, forKey: .curveStyle) ?? .curved
         sketchStyle = try c.decodeIfPresent(SketchStyle.self, forKey: .sketchStyle) ?? .clean
         label = try c.decodeIfPresent(String.self, forKey: .label) ?? ""
+        labelFontSize = min(max(try c.decodeIfPresent(Double.self, forKey: .labelFontSize) ?? 12.0, 8.0), 64.0)
         labelPlacement = try c.decodeIfPresent(ArrowLabelPlacement.self, forKey: .labelPlacement) ?? .alongPath
         let legacyEnd = try c.decodeIfPresent(Bool.self, forKey: .hasEndArrow) ?? true
         let legacyStart = try c.decodeIfPresent(Bool.self, forKey: .hasStartArrow) ?? false
@@ -464,17 +468,41 @@ public struct InkStroke: Codable, Identifiable, Equatable, Sendable {
     public var points: [InkPoint]
     public var colorHex: String
     public var baseWidth: Double
+    public var isClosed: Bool
+    public var fillColorHex: String?
+    public var fillOpacity: Double
 
     public init(
         id: String = UUID().uuidString,
         points: [InkPoint],
         colorHex: String = "#F48FB1",
-        baseWidth: Double = 3.5
+        baseWidth: Double = 3.5,
+        isClosed: Bool = false,
+        fillColorHex: String? = nil,
+        fillOpacity: Double = 0.0
     ) {
         self.id = id
         self.points = points
         self.colorHex = colorHex
         self.baseWidth = max(1.0, min(baseWidth, 24.0))
+        self.isClosed = isClosed
+        self.fillColorHex = fillColorHex
+        self.fillOpacity = min(max(fillOpacity, 0.0), 1.0)
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, points, colorHex, baseWidth, isClosed, fillColorHex, fillOpacity
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        points = try c.decode([InkPoint].self, forKey: .points)
+        colorHex = try c.decodeIfPresent(String.self, forKey: .colorHex) ?? "#F48FB1"
+        baseWidth = max(1.0, min(try c.decodeIfPresent(Double.self, forKey: .baseWidth) ?? 3.5, 24.0))
+        isClosed = try c.decodeIfPresent(Bool.self, forKey: .isClosed) ?? false
+        fillColorHex = try c.decodeIfPresent(String.self, forKey: .fillColorHex)
+        fillOpacity = min(max(try c.decodeIfPresent(Double.self, forKey: .fillOpacity) ?? 0.0, 0.0), 1.0)
     }
 }
 

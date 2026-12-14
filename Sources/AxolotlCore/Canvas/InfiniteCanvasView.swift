@@ -1714,8 +1714,10 @@ public final class InfiniteCanvasView: NSView {
             }
         }
 
-        // PRIORITY 2: Hit-test items (using rotation-aware containment)
-        if let hit = topItem(at: worldPt) {
+        // PRIORITY 2: Hit-test foreground (non-frame) items first; check arrows & ink strokes BEFORE background frames
+        // so arrows crossing over a group frame are effortless to click and double-click.
+        let hitCandidate = topItem(at: worldPt)
+        if let hit = hitCandidate, hit.kind != .frame {
             if handleInlineCardButtonClick(item: hit, worldPoint: worldPt) {
                 return
             }
@@ -1744,7 +1746,7 @@ public final class InfiniteCanvasView: NSView {
             return
         }
 
-        // PRIORITY 3: Hit-test diagram arrows
+        // PRIORITY 3: Hit-test diagram arrows (including generous click tolerance & arrow labels)
         if let conn = connectionHit(atWorldPoint: worldPt) {
             if event.clickCount == 2 {
                 controller.openQuickEditor(connectionID: conn.id)
@@ -1767,7 +1769,7 @@ public final class InfiniteCanvasView: NSView {
             return
         }
 
-        // PRIORITY 4: Hit-test freehand ink strokes
+        // PRIORITY 4: Hit-test freehand ink strokes (outline or filled closed interior)
         if let stroke = strokeHit(atWorldPoint: worldPt) {
             if event.modifierFlags.contains(.shift) {
                 if controller.selectedStrokeIDs.contains(stroke.id) {
@@ -1779,6 +1781,30 @@ public final class InfiniteCanvasView: NSView {
                 controller.selectedStrokeIDs = [stroke.id]
                 controller.selectedItemIDs.removeAll()
                 controller.selectedConnectionIDs.removeAll()
+            }
+            let snap = captureSelectionSnapshot()
+            dragMode = .movingSelection(startWorld: worldPt, snapshot: snap, didRecordUndo: false)
+            needsDisplay = true
+            return
+        }
+
+        // PRIORITY 5: Hit-test background `.frame` containers
+        if let frameHit = hitCandidate, frameHit.kind == .frame {
+            if event.clickCount == 2 {
+                controller.openQuickEditor(itemID: frameHit.id)
+                return
+            }
+            let groupSet = event.modifierFlags.contains(.option) ? Set([frameHit.id]) : controller.expandedGroupIDs(for: frameHit.id)
+            if event.modifierFlags.contains(.shift) {
+                if controller.selectedItemIDs.contains(frameHit.id) {
+                    controller.selectedItemIDs.subtract(groupSet)
+                } else {
+                    controller.selectedItemIDs.formUnion(groupSet)
+                }
+            } else if !controller.selectedItemIDs.contains(frameHit.id) {
+                controller.selectedItemIDs = groupSet
+                controller.selectedConnectionIDs.removeAll()
+                controller.selectedStrokeIDs.removeAll()
             }
             let snap = captureSelectionSnapshot()
             dragMode = .movingSelection(startWorld: worldPt, snapshot: snap, didRecordUndo: false)
@@ -2088,6 +2114,7 @@ public final class InfiniteCanvasView: NSView {
                     dashSpacing: controller.activeDashSpacing,
                     curveStyle: controller.activeConnectionCurve,
                     sketchStyle: controller.activeSketchStyle,
+                    labelFontSize: controller.activeArrowLabelFontSize,
                     labelPlacement: controller.activeArrowLabelPlacement,
                     hasEndArrow: controller.activeEndHead != .none,
                     hasStartArrow: controller.activeStartHead != .none,
@@ -2100,12 +2127,25 @@ public final class InfiniteCanvasView: NSView {
 
         case .drawingInk(let points, _):
             if points.count >= 2 {
+                var isClosed = false
+                if points.count >= 6, let first = points.first, let last = points.last {
+                    let closeThreshold = 28.0 / max(controller.project.viewport.zoom, 0.25)
+                    if hypot(last.x - first.x, last.y - first.y) <= closeThreshold {
+                        isClosed = true
+                    }
+                }
                 let stroke = InkStroke(
                     points: points,
                     colorHex: controller.activeColorHex,
-                    baseWidth: controller.activeStrokeWidth
+                    baseWidth: controller.activeStrokeWidth,
+                    isClosed: isClosed
                 )
                 controller.addStroke(stroke)
+                if isClosed {
+                    controller.selectedStrokeIDs = [stroke.id]
+                    controller.selectedItemIDs.removeAll()
+                    controller.selectedConnectionIDs.removeAll()
+                }
             }
 
         case .erasing(let didRecordUndo):
@@ -2723,13 +2763,24 @@ public final class InfiniteCanvasView: NSView {
 
     private func connectionHit(atWorldPoint pt: CGPoint) -> BoardConnection? {
         let itemsByID = Dictionary(uniqueKeysWithValues: controller.project.items.map { ($0.id, $0) })
-        let threshold: CGFloat = 11.0 / max(CGFloat(controller.project.viewport.zoom), 0.25)
+        let zoom = max(CGFloat(controller.project.viewport.zoom), 0.25)
 
-        for conn in controller.project.connections {
+        for conn in controller.project.connections.reversed() {
+            let threshold = max(18.0 / zoom, CGFloat(conn.lineWidth) + 8.0 / zoom)
             let geom = resolvedConnectionGeometry(for: conn, itemsByID: itemsByID)
             let polyline = sampledConnectionPolyline(geom: geom, curveStyle: conn.curveStyle)
             for i in 1..<polyline.count {
                 if distanceFromPoint(pt, toSegment: (polyline[i - 1], polyline[i])) <= threshold {
+                    return conn
+                }
+            }
+            // Also allow clicking directly on the arrow's label area
+            if !conn.label.isEmpty {
+                let mid = polyline[polyline.count / 2]
+                let labelHalfW = max(28.0, CGFloat(conn.label.count) * CGFloat(conn.labelFontSize) * 0.4)
+                let labelHalfH = max(16.0, CGFloat(conn.labelFontSize) * 1.1)
+                let labelBox = CGRect(x: mid.x - labelHalfW, y: mid.y - labelHalfH, width: labelHalfW * 2, height: labelHalfH * 2)
+                if labelBox.contains(pt) {
                     return conn
                 }
             }
@@ -2738,13 +2789,25 @@ public final class InfiniteCanvasView: NSView {
     }
 
     private func strokeHit(atWorldPoint pt: CGPoint) -> InkStroke? {
-        let threshold: CGFloat = 10.0 / max(CGFloat(controller.project.viewport.zoom), 0.25)
+        let threshold: CGFloat = 14.0 / max(CGFloat(controller.project.viewport.zoom), 0.25)
         for stroke in controller.project.strokes.reversed() {
             guard stroke.points.count >= 2 else { continue }
             for i in 1..<stroke.points.count {
                 let a = CGPoint(x: stroke.points[i - 1].x, y: stroke.points[i - 1].y)
                 let b = CGPoint(x: stroke.points[i].x, y: stroke.points[i].y)
                 if distanceFromPoint(pt, toSegment: (a, b)) <= threshold + CGFloat(stroke.baseWidth) {
+                    return stroke
+                }
+            }
+            // Allow clicking anywhere inside a filled closed hand-drawn shape
+            if stroke.fillColorHex != nil && stroke.fillOpacity > 0.05 && stroke.points.count >= 3 {
+                let path = CGMutablePath()
+                path.move(to: CGPoint(x: stroke.points[0].x, y: stroke.points[0].y))
+                for p in stroke.points.dropFirst() {
+                    path.addLine(to: CGPoint(x: p.x, y: p.y))
+                }
+                path.closeSubpath()
+                if path.contains(pt, using: .evenOdd) {
                     return stroke
                 }
             }
@@ -3627,6 +3690,7 @@ public final class InfiniteCanvasView: NSView {
                 at: mid,
                 tangentAngle: tangentAngle,
                 placement: conn.labelPlacement,
+                labelFontSize: CGFloat(conn.labelFontSize),
                 color: color,
                 zoom: zoom,
                 cg: cg
@@ -3669,11 +3733,12 @@ public final class InfiniteCanvasView: NSView {
         at mid: CGPoint,
         tangentAngle: CGFloat,
         placement: ArrowLabelPlacement,
+        labelFontSize: CGFloat,
         color: NSColor,
         zoom: CGFloat,
         cg: CGContext
     ) {
-        let fontSize = max(9.5, min(14.0, 11.0 * zoom))
+        let fontSize = max(7.0, labelFontSize * zoom)
         let attrs: [NSAttributedString.Key: Any] = [
             .font: NSFont.systemFont(ofSize: fontSize, weight: .semibold),
             .foregroundColor: color
@@ -3758,6 +3823,19 @@ public final class InfiniteCanvasView: NSView {
         cg.saveGState()
         cg.setLineCap(.round)
         cg.setLineJoin(.round)
+
+        // Optional closed-shape fill color
+        if let fillHex = stroke.fillColorHex, stroke.fillOpacity > 0.005, stroke.points.count >= 3 {
+            let fillCol = AxolotlPalette.nsColor(fromHex: fillHex, alpha: CGFloat(stroke.fillOpacity))
+            cg.setFillColor(fillCol.cgColor)
+            let v0 = CanvasMath.worldToView(CGPoint(x: stroke.points[0].x, y: stroke.points[0].y), viewport: viewport)
+            cg.move(to: v0)
+            for p in stroke.points.dropFirst() {
+                cg.addLine(to: CanvasMath.worldToView(CGPoint(x: p.x, y: p.y), viewport: viewport))
+            }
+            cg.closePath()
+            cg.fillPath(using: .evenOdd)
+        }
 
         if isSelected {
             cg.setStrokeColor(NSColor.white.withAlphaComponent(0.45).cgColor)

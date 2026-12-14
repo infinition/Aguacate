@@ -330,11 +330,26 @@ final class AxolotlCoreTests: XCTestCase {
         XCTAssertTrue(erased)
         XCTAssertEqual(ctrl.project.strokes.count, 2)
 
-        // Title alignment, dash spacing, and arrow label placement
+        // Title alignment, dash spacing, arrow label font size, and closed ink stroke fill
         ctrl.selectedItemIDs = [b.id]
         ctrl.setSelectionTitleAlignment(.right)
         XCTAssertEqual(ctrl.project.items.first(where: { $0.id == b.id })?.titleAlignment, .right)
         ctrl.setSelectionDashSpacing(16)
         XCTAssertEqual(ctrl.project.items.first(where: { $0.id == b.id })?.dashSpacing ?? 0, 16, accuracy: 0.01)
+
+        ctrl.selectedConnectionIDs = [ctrl.project.connections[0].id]
+        ctrl.setSelectionArrowLabelFontSize(22)
+        XCTAssertEqual(ctrl.project.connections[0].labelFontSize, 22, accuracy: 0.01)
+
+        let closedStroke = InkStroke(
+            points: [InkPoint(x: 0, y: 0), InkPoint(x: 50, y: 0), InkPoint(x: 50, y: 50), InkPoint(x: 0, y: 50)],
+            isClosed: true
+        )
+        ctrl.addStroke(closedStroke)
+        ctrl.selectedStrokeIDs = [closedStroke.id]
+        ctrl.setSelectedStrokeFill(colorHex: "#48DBFB", opacity: 0.6)
+        let savedStroke = ctrl.project.strokes.first(where: { $0.id == closedStroke.id })
+        XCTAssertEqual(savedStroke?.fillColorHex, "#48DBFB")
+        XCTAssertEqual(savedStroke?.fillOpacity ?? 0, 0.6, accuracy: 0.01)
     }
 }

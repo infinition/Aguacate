@@ -250,8 +250,12 @@
   "dash.spacing": "Dash spacing",
   "inspector.title_align": "Title / Text alignment",
   "arrow.label_placement": "Arrow label placement",
+  "arrow.label_size": "Label text size",
   "arrow.label_alongPath": "On line",
   "arrow.label_abovePath": "Above",
   "arrow.label_pill": "Pill",
+  "stroke.fill_title": "Closed Drawing Fill",
+  "stroke.fill_tooltip": "Fill this hand-drawn shape with a color and opacity",
+  "stroke.fill_apply": "Fill Shape",
   "gesture.toggle_label": "2/3-finger tap Undo/Redo"
 }

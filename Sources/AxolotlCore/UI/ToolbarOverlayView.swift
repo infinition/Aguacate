@@ -1315,6 +1315,7 @@ public struct SelectionInspectorHUD: View {
     @State private var showFillPopover = false
     @State private var showStrokePopover = false
     @State private var showQuickColorPopover = false
+    @State private var showStrokeFillPopover = false
 
     public init(controller: BoardController) {
         self.controller = controller
@@ -1550,19 +1551,58 @@ public struct SelectionInspectorHUD: View {
         .help(l10n.t("arrow.dashed"))
 
         if curStyle == .dashed {
-            Slider(
-                value: Binding(
-                    get: { controller.selectionCurrentDashSpacing },
-                    set: { controller.setSelectionDashSpacing($0, recordUndo: false) }
-                ),
-                in: 3...32
-            )
-            .frame(width: 52)
+            HStack(spacing: 3) {
+                Slider(
+                    value: Binding(
+                        get: { controller.selectionCurrentDashSpacing },
+                        set: { controller.setSelectionDashSpacing($0, recordUndo: false) }
+                    ),
+                    in: 3...36
+                )
+                .frame(width: 56)
+                Text("\(Int(round(controller.selectionCurrentDashSpacing)))")
+                    .font(.system(size: 9, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .frame(minWidth: 16)
+            }
             .help(l10n.t("dash.spacing"))
         }
 
         // Stylized organic stroke cycle
         sketchCycleButton
+
+        Divider().frame(height: 16).opacity(0.3)
+
+        // Independent Arrow Label Font Size (A- / pt / A+)
+        let curLabelFont = conn?.labelFontSize ?? controller.activeArrowLabelFontSize
+        HStack(spacing: 3) {
+            Button {
+                controller.setSelectionArrowLabelFontSize(curLabelFont - 2, recordUndo: true)
+            } label: {
+                Text("A-")
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .frame(width: 19, height: 19)
+                    .background(Color.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 4))
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            Text("\(Int(round(curLabelFont)))")
+                .font(.system(size: 9.5, weight: .semibold).monospacedDigit())
+                .frame(minWidth: 18)
+
+            Button {
+                controller.setSelectionArrowLabelFontSize(curLabelFont + 2, recordUndo: true)
+            } label: {
+                Text("A+")
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .frame(width: 19, height: 19)
+                    .background(Color.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 4))
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        }
+        .help(l10n.t("arrow.label_size"))
 
         Divider().frame(height: 16).opacity(0.3)
 
@@ -1736,18 +1776,88 @@ public struct SelectionInspectorHUD: View {
             .help(l10n.t("arrow.dashed"))
 
             if borderStyle == .dashed {
-                Slider(
-                    value: Binding(
-                        get: { controller.selectionCurrentDashSpacing },
-                        set: { controller.setSelectionDashSpacing($0, recordUndo: false) }
-                    ),
-                    in: 3...32
-                )
-                .frame(width: 48)
+                HStack(spacing: 3) {
+                    Slider(
+                        value: Binding(
+                            get: { controller.selectionCurrentDashSpacing },
+                            set: { controller.setSelectionDashSpacing($0, recordUndo: false) }
+                        ),
+                        in: 3...36
+                    )
+                    .frame(width: 54)
+                    Text("\(Int(round(controller.selectionCurrentDashSpacing)))")
+                        .font(.system(size: 9, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .frame(minWidth: 16)
+                }
                 .help(l10n.t("dash.spacing"))
             }
 
             sketchCycleButton
+        }
+
+        // 2.5 Selected Freehand Ink Stroke Fill Color & Opacity (Closed Shapes)
+        if let stroke = controller.primarySelectedStroke {
+            Divider().frame(height: 16).opacity(0.3)
+            Button { showStrokeFillPopover.toggle() } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: stroke.fillOpacity > 0.05 ? "drop.fill" : "drop")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(stroke.fillOpacity > 0.05 ? Color(nsColor: AxolotlPalette.nsColor(fromHex: stroke.fillColorHex ?? stroke.colorHex)) : Color.primary)
+                    Text(l10n.t("inspector.fill"))
+                        .font(.system(size: 10, weight: .medium))
+                }
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+                .background(stroke.fillOpacity > 0.05 ? Color.pink.opacity(0.18) : Color.primary.opacity(0.06), in: Capsule())
+                .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .help(l10n.t("stroke.fill_tooltip"))
+            .popover(isPresented: $showStrokeFillPopover, arrowEdge: .top) {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text(l10n.t("stroke.fill_title"))
+                        .font(.system(size: 11.5, weight: .semibold))
+                    ModernHueColorPicker(hex: Binding(
+                        get: { stroke.fillColorHex ?? stroke.colorHex },
+                        set: { controller.setSelectedStrokeFill(colorHex: $0, recordUndo: false) }
+                    ))
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Text(l10n.t("inspector.fill_opacity"))
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Text("\(Int(round(stroke.fillOpacity * 100)))%")
+                                .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+                        }
+                        Slider(
+                            value: Binding(
+                                get: { stroke.fillOpacity },
+                                set: { controller.setSelectedStrokeFillOpacity($0, recordUndo: false) }
+                            ),
+                            in: 0.0...1.0
+                        )
+                    }
+                    HStack {
+                        Button(l10n.t("stroke.fill_apply")) {
+                            controller.setSelectedStrokeFill(colorHex: stroke.fillColorHex ?? stroke.colorHex, opacity: max(stroke.fillOpacity, 0.5))
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+
+                        if stroke.fillOpacity > 0.01 {
+                            Button(l10n.t("inspector.bg_image_clear")) {
+                                controller.setSelectedStrokeFill(colorHex: nil)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        }
+                    }
+                }
+                .padding(12)
+                .frame(width: 244)
+            }
         }
 
         // 3. Shape / Frame Fill & Stroke Color swatches
@@ -2528,6 +2638,24 @@ public struct QuickEditorHUD: View {
             ))
             .textFieldStyle(.roundedBorder)
             .font(.system(size: 11.5))
+
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text(l10n.t("arrow.label_size"))
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Text("\(Int(round(conn.labelFontSize))) pt")
+                        .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+                }
+                Slider(
+                    value: Binding(
+                        get: { conn.labelFontSize },
+                        set: { controller.setSelectionArrowLabelFontSize($0, recordUndo: false) }
+                    ),
+                    in: 8...48
+                )
+            }
 
             Picker("", selection: Binding(
                 get: { conn.labelPlacement },
