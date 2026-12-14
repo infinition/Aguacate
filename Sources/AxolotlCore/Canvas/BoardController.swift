@@ -216,10 +216,19 @@ public final class BoardController: ObservableObject {
         onCanvasNeedsRedraw?()
     }
 
+    public static func supportsBorderAndFill(_ kind: BoardItemKind) -> Bool {
+        switch kind {
+        case .shape, .frame, .markdown, .code, .webLink, .model3D:
+            return true
+        case .image, .gif, .video, .livePhoto, .plainText:
+            return false
+        }
+    }
+
     public var selectionSupportsStrokeWidth: Bool {
         if !selectedConnectionIDs.isEmpty || !selectedStrokeIDs.isEmpty { return true }
         return project.items.contains { item in
-            selectedItemIDs.contains(item.id) && (item.kind == .shape || item.kind == .frame)
+            selectedItemIDs.contains(item.id) && Self.supportsBorderAndFill(item.kind)
         }
     }
 
@@ -234,7 +243,7 @@ public final class BoardController: ObservableObject {
         }
         for item in project.items where selectedItemIDs.contains(item.id) {
             if let sw = item.strokeWidth { return sw }
-            if item.kind == .shape || item.kind == .frame { return 2.0 }
+            if Self.supportsBorderAndFill(item.kind) { return 1.8 }
         }
         return activeStrokeWidth
     }
@@ -244,7 +253,7 @@ public final class BoardController: ObservableObject {
         guard selectionSupportsStrokeWidth else { return }
         if recordUndo { pushUndoSnapshot() }
         for idx in project.items.indices where selectedItemIDs.contains(project.items[idx].id) && !project.items[idx].isLocked {
-            if project.items[idx].kind == .shape || project.items[idx].kind == .frame {
+            if Self.supportsBorderAndFill(project.items[idx].kind) {
                 project.items[idx].strokeWidth = clamped
             }
         }
@@ -287,7 +296,7 @@ public final class BoardController: ObservableObject {
             }
         }
         for idx in project.items.indices where selectedItemIDs.contains(project.items[idx].id) && !project.items[idx].isLocked {
-            if project.items[idx].kind == .shape || project.items[idx].kind == .frame {
+            if Self.supportsBorderAndFill(project.items[idx].kind) {
                 project.items[idx].borderStyle = style
             }
         }
@@ -304,7 +313,7 @@ public final class BoardController: ObservableObject {
             project.connections[idx].dashSpacing = clamped
         }
         for idx in project.items.indices where selectedItemIDs.contains(project.items[idx].id) && !project.items[idx].isLocked {
-            if project.items[idx].kind == .shape || project.items[idx].kind == .frame {
+            if Self.supportsBorderAndFill(project.items[idx].kind) {
                 project.items[idx].dashSpacing = clamped
             }
         }
@@ -615,7 +624,7 @@ public final class BoardController: ObservableObject {
     }
 
     public var primarySelectedShapeOrFrame: BoardItem? {
-        project.items.first { selectedItemIDs.contains($0.id) && ($0.kind == .shape || $0.kind == .frame) }
+        project.items.first { selectedItemIDs.contains($0.id) && Self.supportsBorderAndFill($0.kind) }
     }
 
     public var selectionCurrentSketchStyle: SketchStyle {
@@ -684,7 +693,7 @@ public final class BoardController: ObservableObject {
         }
         pushUndoSnapshot()
         for idx in project.items.indices where selectedItemIDs.contains(project.items[idx].id) && !project.items[idx].isLocked {
-            if project.items[idx].kind == .shape || project.items[idx].kind == .frame {
+            if Self.supportsBorderAndFill(project.items[idx].kind) {
                 project.items[idx].backgroundImageFilename = filename
             }
         }

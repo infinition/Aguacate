@@ -3516,19 +3516,19 @@ public final class InfiniteCanvasView: NSView {
             (content as NSString).draw(in: textRect, withAttributes: attrs)
 
         case .markdown:
-            drawCardChrome(lr: lr, radius: radius, bgHex: item.colorHex, accent: accent, isSelected: isSelected, zoom: zoom)
+            drawCardChrome(item: item, lr: lr, radius: radius, accent: accent, isSelected: isSelected, zoom: zoom, cg: cg)
             drawMarkdownCard(item: item, lr: lr, accent: accent)
 
         case .code:
-            drawCardChrome(lr: lr, radius: radius, bgHex: item.colorHex, accent: accent, isSelected: isSelected, zoom: zoom)
+            drawCardChrome(item: item, lr: lr, radius: radius, accent: accent, isSelected: isSelected, zoom: zoom, cg: cg)
             drawCodeCard(item: item, lr: lr, accent: accent)
 
         case .webLink:
-            drawCardChrome(lr: lr, radius: radius, bgHex: item.colorHex, accent: accent, isSelected: isSelected, zoom: zoom)
+            drawCardChrome(item: item, lr: lr, radius: radius, accent: accent, isSelected: isSelected, zoom: zoom, cg: cg)
             drawWebLinkCard(item: item, lr: lr, accent: accent)
 
         case .model3D:
-            drawCardChrome(lr: lr, radius: radius, bgHex: item.colorHex, accent: accent, isSelected: isSelected, zoom: zoom)
+            drawCardChrome(item: item, lr: lr, radius: radius, accent: accent, isSelected: isSelected, zoom: zoom, cg: cg)
             let para = NSMutableParagraphStyle()
             para.alignment = .center
             let titleAttrs: [NSAttributedString.Key: Any] = [
@@ -3552,31 +3552,44 @@ public final class InfiniteCanvasView: NSView {
         NSGraphicsContext.restoreGraphicsState()
     }
 
-    private func drawCardChrome(lr: CGRect, radius: CGFloat, bgHex: String, accent: NSColor, isSelected: Bool, zoom: CGFloat) {
+    private func drawCardChrome(item: BoardItem, lr: CGRect, radius: CGFloat, accent: NSColor, isSelected: Bool, zoom: CGFloat, cg: CGContext) {
         let path = NSBezierPath(roundedRect: lr, xRadius: radius, yRadius: radius)
-        AxolotlPalette.nsColor(fromHex: bgHex, alpha: 0.94).setFill()
-        path.fill()
-        (isSelected ? accent : accent.withAlphaComponent(0.42)).setStroke()
-        path.lineWidth = (isSelected ? 2.2 : 1.1) / max(zoom, 0.35)
-        path.stroke()
+        drawShapeFillAndBackgroundImage(item: item, path: path, rect: lr, zoom: zoom)
+        let baseStroke = CGFloat(item.strokeWidth ?? 1.4)
+        let strokeW = (isSelected ? baseStroke + 0.8 : baseStroke) / max(zoom, 0.35)
+        strokeStyledPath(
+            path,
+            color: isSelected ? accent : accent.withAlphaComponent(0.65),
+            lineWidth: strokeW,
+            style: item.sketchStyle,
+            borderStyle: item.borderStyle,
+            dashSpacing: CGFloat(item.dashSpacing),
+            seedKey: item.id,
+            rect: lr,
+            shapeKind: .roundedRect,
+            cg: cg
+        )
     }
 
     private func drawMarkdownCard(item: BoardItem, lr: CGRect, accent: NSColor) {
         let pad: CGFloat = 10
         let bodyFontSize = CGFloat(item.fontSize ?? 11.5)
+        let para = paragraphStyle(for: item.titleAlignment)
+        let baseTextCol = AxolotlPalette.nsColor(fromHex: item.textColorHex)
         var y = lr.minY + pad
 
         if !item.title.isEmpty {
             let titleFontSize = bodyFontSize + 1.5
             let attrs: [NSAttributedString.Key: Any] = [
                 .font: NSFont.systemFont(ofSize: titleFontSize, weight: .semibold),
-                .foregroundColor: accent
+                .foregroundColor: accent,
+                .paragraphStyle: para
             ]
             (item.title as NSString).draw(in: CGRect(x: lr.minX + pad, y: y, width: lr.width - pad * 2, height: titleFontSize + 7), withAttributes: attrs)
             y += titleFontSize + 9
         }
 
-        let cacheKey = "\(item.id)#\(item.textContent.hashValue)#\(Int(bodyFontSize * 10))"
+        let cacheKey = "\(item.id)#\(item.textContent.hashValue)#\(Int(bodyFontSize * 10))#\(item.textColorHex)#\(item.titleAlignment.rawValue)"
         let rendered: NSAttributedString
         if let cached = markdownCache[cacheKey] {
             rendered = cached
@@ -3589,21 +3602,25 @@ public final class InfiniteCanvasView: NSView {
                 if rawLine.hasPrefix("# ") {
                     line = String(rawLine.dropFirst(2))
                     font = NSFont.systemFont(ofSize: bodyFontSize + 2.5, weight: .bold)
-                    color = .white
+                    color = baseTextCol
                 } else if rawLine.hasPrefix("## ") {
                     line = String(rawLine.dropFirst(3))
                     font = NSFont.systemFont(ofSize: bodyFontSize + 1.0, weight: .semibold)
-                    color = .white.withAlphaComponent(0.95)
+                    color = baseTextCol.withAlphaComponent(0.95)
                 } else if rawLine.hasPrefix("- ") || rawLine.hasPrefix("* ") {
                     line = "• " + String(rawLine.dropFirst(2))
                     font = NSFont.systemFont(ofSize: bodyFontSize)
-                    color = .white.withAlphaComponent(0.86)
+                    color = baseTextCol.withAlphaComponent(0.88)
                 } else {
                     line = rawLine
                     font = NSFont.systemFont(ofSize: bodyFontSize)
-                    color = .white.withAlphaComponent(0.84)
+                    color = baseTextCol.withAlphaComponent(0.86)
                 }
-                built.append(NSAttributedString(string: line + "\n", attributes: [.font: font, .foregroundColor: color]))
+                built.append(NSAttributedString(string: line + "\n", attributes: [
+                    .font: font,
+                    .foregroundColor: color,
+                    .paragraphStyle: para
+                ]))
             }
             markdownCache[cacheKey] = built
             rendered = built

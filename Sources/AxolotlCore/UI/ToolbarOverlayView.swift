@@ -1863,6 +1863,33 @@ public struct SelectionInspectorHUD: View {
                 alignBtn(.right, icon: "text.alignright")
             }
             .help(l10n.t("inspector.title_align"))
+
+            // Direct Text Color button for Free Text items (which don't have a box fill/border)
+            if shapeItem == nil,
+               let plainItem = controller.project.items.first(where: { controller.selectedItemIDs.contains($0.id) && $0.kind == .plainText }) {
+                Button { showTextColorPopover.toggle() } label: {
+                    Text("A")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(Color(nsColor: AxolotlPalette.nsColor(fromHex: plainItem.textColorHex)))
+                        .frame(width: 21, height: 21)
+                        .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 5))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(l10n.t("inspector.text_color"))
+                .popover(isPresented: $showTextColorPopover, arrowEdge: .top) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(l10n.t("inspector.text_color"))
+                            .font(.system(size: 11, weight: .semibold))
+                        ModernHueColorPicker(hex: Binding(
+                            get: { plainItem.textColorHex },
+                            set: { controller.setSelectionTextColor($0) }
+                        ))
+                    }
+                    .padding(12)
+                    .frame(width: 230)
+                }
+            }
         }
 
         // 2. Stroke / Border thickness + Dashed + Dash spacing + Stylized stroke
@@ -2319,8 +2346,8 @@ public struct QuickEditorHUD: View {
 
     private func itemEditorCard(_ item: BoardItem) -> some View {
         let isMedia = (item.kind == .image || item.kind == .gif || item.kind == .video || item.kind == .livePhoto)
-        let isShapeOrFrame = (item.kind == .shape || item.kind == .frame)
-        let hasText = (item.kind == .plainText || item.kind == .markdown || item.kind == .code || isShapeOrFrame)
+        let isShapeOrFrame = BoardController.supportsBorderAndFill(item.kind)
+        let hasText = (item.kind == .plainText || item.kind == .markdown || item.kind == .code || item.kind == .shape || item.kind == .frame)
         let grid = item.gridMetadata(cellSize: controller.project.gridCellSize)
 
         return VStack(alignment: .leading, spacing: 10) {
@@ -2541,11 +2568,17 @@ public struct QuickEditorHUD: View {
                         }
 
                         if isShapeOrFrame {
-                            HStack {
-                                Text(l10n.t("sketch.title"))
-                                    .font(.system(size: 10.5, weight: .semibold))
-                                    .foregroundStyle(.secondary)
-                                Spacer()
+                            HStack(spacing: 6) {
+                                Picker("", selection: Binding(
+                                    get: { item.borderStyle },
+                                    set: { controller.setSelectionConnectionStyle($0) }
+                                )) {
+                                    Text(l10n.t("arrow.solid")).tag(ConnectionLineStyle.solid)
+                                    Text(l10n.t("arrow.dashed")).tag(ConnectionLineStyle.dashed)
+                                }
+                                .pickerStyle(.segmented)
+                                .labelsHidden()
+
                                 Picker("", selection: Binding(
                                     get: { item.sketchStyle },
                                     set: { controller.setSelectionSketchStyle($0) }
@@ -2556,7 +2589,26 @@ public struct QuickEditorHUD: View {
                                 }
                                 .pickerStyle(.segmented)
                                 .labelsHidden()
-                                .frame(width: 170)
+                            }
+
+                            if item.borderStyle == .dashed {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    HStack {
+                                        Text(l10n.t("dash.spacing"))
+                                            .font(.system(size: 10.5))
+                                            .foregroundStyle(.secondary)
+                                        Spacer()
+                                        Text("\(Int(round(item.dashSpacing))) pt")
+                                            .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+                                    }
+                                    Slider(
+                                        value: Binding(
+                                            get: { item.dashSpacing },
+                                            set: { controller.setSelectionDashSpacing($0, recordUndo: false) }
+                                        ),
+                                        in: 3...36
+                                    )
+                                }
                             }
 
                             VStack(alignment: .leading, spacing: 4) {
