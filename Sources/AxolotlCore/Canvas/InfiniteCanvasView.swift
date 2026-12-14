@@ -8,12 +8,26 @@ import WebKit
 private let axolotlItemsPasteboardType = NSPasteboard.PasteboardType("com.infinition.axolotl.items")
 public let axolotlBackpackPasteboardType = NSPasteboard.PasteboardType("com.infinition.axolotl.backpack")
 
+/// Borderless transparent inline text editor mounted directly inside shapes and closed QuickShape polygons.
+private final class InShapeTextView: NSTextView {
+    var onCommit: (() -> Void)?
+
+    override func keyDown(with event: NSEvent) {
+        let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if event.keyCode == 53 || ((event.keyCode == 36 || event.keyCode == 76) && mods.contains(.command)) {
+            onCommit?()
+            return
+        }
+        super.keyDown(with: event)
+    }
+}
+
 /// Native 120 Hz AppKit infinite canvas supporting pan/pinch-zoom, LOD images, hover GIF/Video/LivePhoto,
 /// interactive WKWebView embeds with native pageZoom, world-space vector text rendering,
 /// 8-point resize + rotation handles, Blender-style modal R/S/G transforms with numeric input,
 /// PureRef right-click arrange/align/normalize menu, pressure-sensitive stylus strokes, drag & drop, and clipboard paste.
 @MainActor
-public final class InfiniteCanvasView: NSView {
+public final class InfiniteCanvasView: NSView, NSTextViewDelegate {
     public let controller: BoardController
 
     private var trackingArea: NSTrackingArea?
@@ -121,9 +135,10 @@ public final class InfiniteCanvasView: NSView {
     // Embedded WKWebView overlays (created only for items with isWebEmbedActive == true)
     private var webViews: [String: WKWebView] = [:]
 
-    // Inline editor overlay
+    // Inline editor overlay (direct in-shape typing for shapes, free text, and closed QuickShape polygons)
     private var editingItemID: String?
-    private var inlineEditorContainer: NSVisualEffectView?
+    private var editingStrokeID: String?
+    private var inlineEditorContainer: NSView?
     private var inlineTitleField: NSTextField?
     private var inlineTextView: NSTextView?
 
@@ -178,6 +193,9 @@ public final class InfiniteCanvasView: NSView {
         }
         controller.onRequestBeginCrop = { [weak self] in
             self?.beginCropForSelection()
+        }
+        controller.onRequestBeginInlineTextEdit = { [weak self] in
+            self?.beginInlineTextEditForSelection()
         }
         controller.onRequestCenterWorldPoint = { [weak self] in
             guard let self else { return CGPoint(x: 240, y: 200) }
@@ -645,6 +663,13 @@ public final class InfiniteCanvasView: NSView {
         if mods.isEmpty && (event.keyCode == 123 || event.keyCode == 124) && !controller.selectedItemIDs.isEmpty {
             focusNextImage(step: event.keyCode == 124 ? 1 : -1)
             return
+        }
+
+        // Enter / Return on a selected shape, free text, frame, or closed QuickShape starts typing right inside it
+        if mods.isEmpty && (event.keyCode == 36 || event.keyCode == 76) && controller.hasSelection {
+            if beginInlineTextEditForSelection() {
+                return
+            }
         }
 
         if mods.isEmpty {
@@ -1740,6 +1765,9 @@ public final class InfiniteCanvasView: NSView {
 
             if event.clickCount == 2 {
                 controller.openQuickEditor(itemID: hit.id)
+                if hit.kind == .shape || hit.kind == .plainText {
+                    beginInShapeTextEditing(item: hit)
+                }
                 return
             }
 
@@ -1787,6 +1815,13 @@ public final class InfiniteCanvasView: NSView {
 
         // PRIORITY 4: Hit-test freehand ink strokes (outline or filled closed interior)
         if let stroke = strokeHit(atWorldPoint: worldPt) {
+            if event.clickCount == 2 {
+                controller.openQuickEditor(strokeID: stroke.id)
+                if stroke.isClosed || stroke.points.count >= 3 {
+                    beginInShapeTextEditing(stroke: stroke)
+                }
+                return
+            }
             if event.modifierFlags.contains(.shift) {
                 if controller.selectedStrokeIDs.contains(stroke.id) {
                     controller.selectedStrokeIDs.remove(stroke.id)
@@ -2140,6 +2175,7 @@ public final class InfiniteCanvasView: NSView {
                     dashSpacing: controller.activeDashSpacing,
                     curveStyle: controller.activeConnectionCurve,
                     sketchStyle: controller.activeSketchStyle,
+                    sketchIntensity: controller.activeSketchIntensity,
                     labelFontSize: controller.activeArrowLabelFontSize,
                     labelColorHex: controller.activeArrowLabelColorHex,
                     labelPlacement: controller.activeArrowLabelPlacement,
@@ -2169,7 +2205,11 @@ public final class InfiniteCanvasView: NSView {
                     baseWidth: controller.activeStrokeWidth,
                     brushKind: controller.activeBrushKind,
                     strokeOpacity: controller.activeBrushOpacity,
-                    isClosed: isClosed
+                    isClosed: isClosed,
+                    sketchStyle: controller.activeSketchStyle,
+                    sketchIntensity: controller.activeSketchIntensity,
+                    borderStyle: controller.activeBorderStyle,
+                    dashSpacing: controller.activeDashSpacing
                 )
                 controller.addStroke(stroke)
                 if quickSnapped || isClosed {
@@ -2204,6 +2244,7 @@ public final class InfiniteCanvasView: NSView {
                 strokeColorHex: controller.activeColorHex,
                 textColorHex: kind == .frame ? controller.activeColorHex : "#F3F5F9",
                 sketchStyle: controller.activeSketchStyle,
+                sketchIntensity: controller.activeSketchIntensity,
                 title: kind == .frame ? L10n.shared.t("item.frame_default_title") : L10n.shared.t("item.shape_default_title"),
                 shapeKind: controller.activeShapeKind,
                 strokeWidth: controller.activeStrokeWidth,
@@ -2445,113 +2486,206 @@ public final class InfiniteCanvasView: NSView {
         return false
     }
 
-    // MARK: - Inline Editor Overlay
+    // MARK: - Direct In-Shape Inline Text Editor
 
     private func beginInlineEditing(item: BoardItem) {
-        controller.openQuickEditor(itemID: item.id)
+        if item.kind == .shape || item.kind == .plainText {
+            beginInShapeTextEditing(item: item)
+        } else {
+            controller.openQuickEditor(itemID: item.id)
+        }
     }
 
-    private func _unusedLegacyInlineEditor(_ item: BoardItem) {
+    @discardableResult
+    public func beginInlineTextEditForSelection() -> Bool {
+        if let item = controller.project.items.first(where: { controller.selectedItemIDs.contains($0.id) && !$0.isLocked }) {
+            if item.kind == .shape || item.kind == .plainText || item.kind == .frame {
+                beginInShapeTextEditing(item: item)
+                return true
+            }
+            controller.openQuickEditor(itemID: item.id)
+            return true
+        }
+        if let stroke = controller.primarySelectedStroke {
+            beginInShapeTextEditing(stroke: stroke)
+            return true
+        }
+        if let conn = controller.primarySelectedConnection {
+            controller.openQuickEditor(connectionID: conn.id)
+            return true
+        }
+        return false
+    }
+
+    private func beginInShapeTextEditing(item: BoardItem) {
         commitInlineEditor()
         editingItemID = item.id
+        editingStrokeID = nil
 
-        let vr = CanvasMath.worldRectToView(BoardLayoutEngine.worldAABB(of: item), viewport: controller.project.viewport)
-        let editorW = max(260, min(vr.width, 480))
-        let editorH = max(140, min(vr.height, 340))
+        let vp = controller.project.viewport
+        let vr = CanvasMath.worldRectToView(BoardLayoutEngine.worldAABB(of: item), viewport: vp)
+        let insetX = min(14.0, vr.width * 0.14)
+        let insetY = min(10.0, vr.height * 0.14)
         let editorRect = CGRect(
-            x: max(16, min(vr.minX, bounds.width - editorW - 16)),
-            y: max(56, min(vr.minY, bounds.height - editorH - 72)),
-            width: editorW,
-            height: editorH
+            x: vr.minX + insetX,
+            y: item.kind == .frame ? vr.minY + 6 : vr.minY + insetY,
+            width: max(84, vr.width - insetX * 2),
+            height: item.kind == .frame ? max(30, 32 * CGFloat(vp.zoom)) : max(36, vr.height - insetY * 2)
         )
 
-        let container = NSVisualEffectView(frame: editorRect)
-        container.material = .popover
-        container.blendingMode = .withinWindow
-        container.state = .active
-        container.wantsLayer = true
-        container.layer?.cornerRadius = 10
-        container.layer?.borderWidth = 1.2
-        container.layer?.borderColor = AxolotlPalette.nsColor(fromHex: item.strokeColorHex, alpha: 0.85).cgColor
-
-        let titleField = NSTextField(frame: NSRect(x: 10, y: 10, width: editorW - 84, height: 24))
-        titleField.stringValue = (item.kind == .webLink) ? (item.urlString ?? item.title) : item.title
-        titleField.placeholderString = item.kind == .webLink
-            ? L10n.shared.t("editor.url_placeholder")
-            : L10n.shared.t("editor.title_placeholder")
-        titleField.font = NSFont.systemFont(ofSize: 12.5, weight: .semibold)
-        titleField.isBordered = true
-        titleField.bezelStyle = .roundedBezel
-        container.addSubview(titleField)
-
-        let doneBtn = NSButton(title: L10n.shared.t("editor.done"), target: self, action: #selector(handleDoneEditing))
-        doneBtn.frame = NSRect(x: editorW - 68, y: 9, width: 58, height: 25)
-        doneBtn.bezelStyle = .rounded
-        container.addSubview(doneBtn)
-
-        if item.kind == .plainText || item.kind == .markdown || item.kind == .code {
-            let scroll = NSScrollView(frame: NSRect(x: 10, y: 42, width: editorW - 20, height: editorH - 52))
-            scroll.hasVerticalScroller = true
-            scroll.drawsBackground = false
-            scroll.borderType = .bezelBorder
-
-            let tv = NSTextView(frame: scroll.bounds)
-            tv.isEditable = true
-            tv.isRichText = false
-            tv.drawsBackground = true
-            tv.backgroundColor = NSColor(calibratedRed: 0.10, green: 0.12, blue: 0.16, alpha: 0.92)
-            tv.textColor = .white
-            tv.insertionPointColor = .white
-            tv.font = item.kind == .code
-                ? NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
-                : NSFont.systemFont(ofSize: 12.5)
-            tv.string = item.textContent
-            scroll.documentView = tv
-            container.addSubview(scroll)
-            self.inlineTextView = tv
-        } else {
-            container.frame.size.height = 46
-            self.inlineTextView = nil
+        let fontSize = max(11.0, CGFloat((item.fontSize ?? (item.kind == .plainText ? 16.0 : 13.0)) * vp.zoom))
+        let textCol = AxolotlPalette.nsColor(fromHex: item.textColorHex)
+        let initialText = (item.kind == .plainText) ? (item.textContent.isEmpty ? item.title : item.textContent) : item.title
+        let alignment: NSTextAlignment = switch item.titleAlignment {
+        case .left: .left
+        case .center: .center
+        case .right: .right
         }
+        let selectAll = (initialText == L10n.shared.t("item.shape_default_title") || initialText == L10n.shared.t("item.plaintext_default_body"))
 
-        addSubview(container)
-        self.inlineEditorContainer = container
-        self.inlineTitleField = titleField
-        window?.makeFirstResponder(inlineTextView ?? titleField)
+        mountInShapeTextView(
+            in: editorRect,
+            initialText: initialText,
+            fontSize: fontSize,
+            textColor: textCol,
+            alignment: alignment,
+            selectAll: selectAll
+        )
+    }
+
+    private func beginInShapeTextEditing(stroke: InkStroke) {
+        guard let box = BoardLayoutEngine.strokeBounds(stroke) else { return }
+        commitInlineEditor()
+        editingItemID = nil
+        editingStrokeID = stroke.id
+
+        let vp = controller.project.viewport
+        let vr = CanvasMath.worldRectToView(box, viewport: vp)
+        let innerW = max(90, vr.width * 0.72)
+        let innerH = max(38, vr.height * 0.62)
+        let editorRect = CGRect(
+            x: vr.midX - innerW / 2.0,
+            y: vr.midY - innerH / 2.0,
+            width: innerW,
+            height: innerH
+        )
+
+        let fontSize = max(11.0, CGFloat(stroke.labelFontSize * vp.zoom))
+        let textCol = AxolotlPalette.nsColor(fromHex: stroke.labelColorHex ?? "#F3F5F9")
+        mountInShapeTextView(
+            in: editorRect,
+            initialText: stroke.label,
+            fontSize: fontSize,
+            textColor: textCol,
+            alignment: .center,
+            selectAll: false
+        )
+    }
+
+    private func mountInShapeTextView(
+        in rect: CGRect,
+        initialText: String,
+        fontSize: CGFloat,
+        textColor: NSColor,
+        alignment: NSTextAlignment,
+        selectAll: Bool
+    ) {
+        let holder = NSView(frame: rect)
+        holder.wantsLayer = true
+        holder.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.18).cgColor
+        holder.layer?.cornerRadius = 6
+        holder.layer?.borderWidth = 1.0
+        holder.layer?.borderColor = AxolotlPalette.nsColor(fromHex: "#F48FB1", alpha: 0.75).cgColor
+
+        let scroll = NSScrollView(frame: holder.bounds)
+        scroll.hasVerticalScroller = false
+        scroll.drawsBackground = false
+        scroll.borderType = .noBorder
+        scroll.autoresizingMask = [.width, .height]
+
+        let tv = InShapeTextView(frame: scroll.bounds)
+        tv.isEditable = true
+        tv.isSelectable = true
+        tv.isRichText = false
+        tv.drawsBackground = false
+        tv.backgroundColor = .clear
+        tv.textColor = textColor
+        tv.insertionPointColor = textColor
+        tv.font = NSFont.systemFont(ofSize: fontSize, weight: .semibold)
+        tv.alignment = alignment
+        tv.textContainerInset = NSSize(width: 4, height: 6)
+        tv.isHorizontallyResizable = false
+        tv.isVerticallyResizable = true
+        tv.autoresizingMask = [.width]
+        tv.textContainer?.widthTracksTextView = true
+        tv.string = initialText
+        tv.delegate = self
+        tv.onCommit = { [weak self] in
+            self?.commitInlineEditor()
+        }
+        scroll.documentView = tv
+        holder.addSubview(scroll)
+
+        addSubview(holder)
+        self.inlineEditorContainer = holder
+        self.inlineTitleField = nil
+        self.inlineTextView = tv
+        window?.makeFirstResponder(tv)
+        if selectAll && !initialText.isEmpty {
+            tv.selectAll(nil)
+        } else {
+            tv.setSelectedRange(NSRange(location: (initialText as NSString).length, length: 0))
+        }
+        needsDisplay = true
+    }
+
+    public func textDidChange(_ notification: Notification) {
+        guard let tv = inlineTextView else { return }
+        let text = tv.string
+        if let id = editingItemID {
+            controller.updateItem(id: id, recordUndo: false) { item in
+                if item.kind == .plainText {
+                    item.textContent = text
+                } else {
+                    item.title = text
+                }
+            }
+        } else if let sid = editingStrokeID {
+            controller.updateStroke(id: sid, recordUndo: false) { stroke in
+                stroke.label = text
+            }
+        }
     }
 
     @objc private func handleDoneEditing() { commitInlineEditor() }
 
     private func commitInlineEditor() {
-        guard let id = editingItemID else { return }
-        let newTitle = inlineTitleField?.stringValue ?? ""
-        let newBody = inlineTextView?.string
-
-        controller.updateItem(id: id, recordUndo: true) { item in
-            if item.kind == .webLink {
-                var urlStr = newTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !urlStr.isEmpty && !urlStr.lowercased().hasPrefix("http://") && !urlStr.lowercased().hasPrefix("https://") {
-                    urlStr = "https://\(urlStr)"
+        guard editingItemID != nil || editingStrokeID != nil else { return }
+        if let tv = inlineTextView {
+            let text = tv.string
+            if let id = editingItemID {
+                controller.updateItem(id: id, recordUndo: true) { item in
+                    if item.kind == .plainText {
+                        item.textContent = text
+                    } else {
+                        item.title = text
+                    }
                 }
-                item.urlString = urlStr
-                item.textContent = urlStr
-                item.title = URL(string: urlStr)?.host ?? urlStr
-            } else {
-                item.title = newTitle
-                if let newBody {
-                    item.textContent = newBody
+                codeHighlightCache.removeValue(forKey: id)
+                markdownCache.removeValue(forKey: id)
+            } else if let sid = editingStrokeID {
+                controller.updateStroke(id: sid, recordUndo: true) { stroke in
+                    stroke.label = text
                 }
             }
         }
-
-        codeHighlightCache.removeValue(forKey: id)
-        markdownCache.removeValue(forKey: id)
 
         inlineEditorContainer?.removeFromSuperview()
         inlineEditorContainer = nil
         inlineTitleField = nil
         inlineTextView = nil
         editingItemID = nil
+        editingStrokeID = nil
         window?.makeFirstResponder(self)
         syncWebViews()
         needsDisplay = true
@@ -3414,6 +3548,8 @@ public final class InfiniteCanvasView: NSView {
                 color: accent.withAlphaComponent(isSelected ? 0.95 : 0.65),
                 lineWidth: strokeW,
                 style: item.sketchStyle,
+                intensity: CGFloat(item.sketchIntensity),
+                zoom: zoom,
                 borderStyle: item.borderStyle,
                 dashSpacing: CGFloat(item.dashSpacing),
                 seedKey: item.id,
@@ -3422,7 +3558,7 @@ public final class InfiniteCanvasView: NSView {
                 cg: cg
             )
 
-            if !item.title.isEmpty {
+            if !item.title.isEmpty && editingItemID != item.id {
                 let titleSize = CGFloat(item.fontSize ?? 13.0)
                 let para = paragraphStyle(for: item.titleAlignment)
                 let titleColor = AxolotlPalette.nsColor(fromHex: item.textColorHex)
@@ -3445,6 +3581,8 @@ public final class InfiniteCanvasView: NSView {
                 color: accent.withAlphaComponent(isSelected ? 1.0 : 0.85),
                 lineWidth: strokeW,
                 style: item.sketchStyle,
+                intensity: CGFloat(item.sketchIntensity),
+                zoom: zoom,
                 borderStyle: item.borderStyle,
                 dashSpacing: CGFloat(item.dashSpacing),
                 seedKey: item.id,
@@ -3453,7 +3591,8 @@ public final class InfiniteCanvasView: NSView {
                 cg: cg
             )
 
-            if !item.title.isEmpty {
+            let displayLabel = item.title.isEmpty ? item.textContent : item.title
+            if !displayLabel.isEmpty && editingItemID != item.id {
                 let para = paragraphStyle(for: item.titleAlignment)
                 let titleSize = CGFloat(item.fontSize ?? 13.0)
                 let attrs: [NSAttributedString.Key: Any] = [
@@ -3461,9 +3600,16 @@ public final class InfiniteCanvasView: NSView {
                     .foregroundColor: AxolotlPalette.nsColor(fromHex: item.textColorHex),
                     .paragraphStyle: para
                 ]
-                let textSize = (item.title as NSString).size(withAttributes: attrs)
-                let textRect = CGRect(x: lr.minX + 10, y: lr.midY - textSize.height / 2.0, width: max(20, lr.width - 20), height: textSize.height + 4)
-                (item.title as NSString).draw(in: textRect, withAttributes: attrs)
+                let padX: CGFloat = (item.shapeKind == .diamond) ? lr.width * 0.18 : 12.0
+                let maxW = max(24, lr.width - padX * 2)
+                let boundsRect = (displayLabel as NSString).boundingRect(
+                    with: NSSize(width: maxW, height: max(24, lr.height - 16)),
+                    options: [.usesLineFragmentOrigin, .usesFontLeading],
+                    attributes: attrs
+                )
+                let drawH = min(max(boundsRect.height + 4, titleSize + 4), max(24, lr.height - 12))
+                let textRect = CGRect(x: lr.minX + padX, y: lr.midY - drawH / 2.0, width: maxW, height: drawH)
+                (displayLabel as NSString).draw(with: textRect, options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: attrs)
             }
 
         case .image, .gif, .video, .livePhoto:
@@ -3515,16 +3661,18 @@ public final class InfiniteCanvasView: NSView {
                 dashed.lineWidth = 1.2 / max(zoom, 0.35)
                 dashed.stroke()
             }
-            let textCol = AxolotlPalette.nsColor(fromHex: item.textColorHex)
-            let content = item.textContent.isEmpty ? item.title : item.textContent
-            let ptSize = CGFloat(item.fontSize ?? 16.0)
-            let attrs: [NSAttributedString.Key: Any] = [
-                .font: NSFont.systemFont(ofSize: ptSize, weight: .medium),
-                .foregroundColor: textCol,
-                .paragraphStyle: paragraphStyle(for: item.titleAlignment)
-            ]
-            let textRect = lr.insetBy(dx: 4, dy: 4)
-            (content as NSString).draw(in: textRect, withAttributes: attrs)
+            if editingItemID != item.id {
+                let textCol = AxolotlPalette.nsColor(fromHex: item.textColorHex)
+                let content = item.textContent.isEmpty ? item.title : item.textContent
+                let ptSize = CGFloat(item.fontSize ?? 16.0)
+                let attrs: [NSAttributedString.Key: Any] = [
+                    .font: NSFont.systemFont(ofSize: ptSize, weight: .medium),
+                    .foregroundColor: textCol,
+                    .paragraphStyle: paragraphStyle(for: item.titleAlignment)
+                ]
+                let textRect = lr.insetBy(dx: 4, dy: 4)
+                (content as NSString).draw(in: textRect, withAttributes: attrs)
+            }
 
         case .markdown:
             drawCardChrome(item: item, lr: lr, radius: radius, accent: accent, isSelected: isSelected, zoom: zoom, cg: cg)
@@ -3573,6 +3721,8 @@ public final class InfiniteCanvasView: NSView {
             color: isSelected ? accent : accent.withAlphaComponent(0.65),
             lineWidth: strokeW,
             style: item.sketchStyle,
+            intensity: CGFloat(item.sketchIntensity),
+            zoom: zoom,
             borderStyle: item.borderStyle,
             dashSpacing: CGFloat(item.dashSpacing),
             seedKey: item.id,
@@ -3792,8 +3942,16 @@ public final class InfiniteCanvasView: NSView {
         } else {
             let sampledWorld = sampledConnectionPolyline(geom: geom, curveStyle: conn.curveStyle)
             let sampledView = sampledWorld.map { CanvasMath.worldToView($0, viewport: viewport) }
-            let amp: CGFloat = (conn.sketchStyle == .rough ? 2.4 : 1.1) * max(zoom, 0.5)
-            drawStylizedOrganicPolyline(sampledView, seedKey: conn.id, baseWidth: isSelected ? width + 1.1 : width, amplitude: amp, rough: conn.sketchStyle == .rough, cg: cg)
+            let amp: CGFloat = (conn.sketchStyle == .rough ? 6.2 : 2.8) * CGFloat(conn.sketchIntensity)
+            drawStylizedOrganicPolyline(
+                sampledView,
+                seedKey: conn.id,
+                baseWidth: isSelected ? width + 1.1 : width,
+                amplitude: amp,
+                rough: conn.sketchStyle == .rough,
+                intensity: CGFloat(conn.sketchIntensity),
+                cg: cg
+            )
         }
         cg.setLineDash(phase: 0, lengths: [])
 
@@ -3997,117 +4155,158 @@ public final class InfiniteCanvasView: NSView {
             cg.fillPath(using: .evenOdd)
         }
 
+        let viewPoints = stroke.points.map { CanvasMath.worldToView(CGPoint(x: $0.x, y: $0.y), viewport: viewport) }
+
         if isSelected {
             // Subtle outer halo that never obscures the stroke's live color
             cg.setStrokeColor(NSColor.white.withAlphaComponent(0.24).cgColor)
-            for i in 1..<stroke.points.count {
-                let p0 = stroke.points[i - 1]
-                let p1 = stroke.points[i]
-                let v0 = CanvasMath.worldToView(CGPoint(x: p0.x, y: p0.y), viewport: viewport)
-                let v1 = CanvasMath.worldToView(CGPoint(x: p1.x, y: p1.y), viewport: viewport)
-                let w = max(1.0, CGFloat(stroke.baseWidth) * zoom) + 6.0
-                cg.setLineWidth(w)
-                cg.move(to: v0)
-                cg.addLine(to: v1)
-                cg.strokePath()
+            let haloW = max(1.0, CGFloat(stroke.baseWidth) * zoom) + 6.0
+            cg.setLineWidth(haloW)
+            cg.move(to: viewPoints[0])
+            for pt in viewPoints.dropFirst() {
+                cg.addLine(to: pt)
             }
+            cg.strokePath()
         }
 
-        switch stroke.brushKind {
-        case .monoline:
-            cg.setStrokeColor(baseColor.withAlphaComponent(alpha).cgColor)
-            for i in 1..<stroke.points.count {
-                let p0 = stroke.points[i - 1]
-                let p1 = stroke.points[i]
-                let v0 = CanvasMath.worldToView(CGPoint(x: p0.x, y: p0.y), viewport: viewport)
-                let v1 = CanvasMath.worldToView(CGPoint(x: p1.x, y: p1.y), viewport: viewport)
-                let avgP = (p0.pressure + p1.pressure) / 2.0
-                let w = max(1.0, CGFloat(stroke.baseWidth) * zoom * CGFloat(0.65 + avgP * 0.65))
-                cg.setLineWidth(w)
-                cg.move(to: v0)
-                cg.addLine(to: v1)
-                cg.strokePath()
-            }
+        if stroke.borderStyle == .dashed {
+            let gap = max(3.0, CGFloat(stroke.dashSpacing) * zoom)
+            cg.setLineDash(phase: 0, lengths: [max(4.0, gap * 1.15), gap])
+        }
 
-        case .pencil:
-            // Textured graphite sketching brush: fine deterministic multi-strand grain
-            let seed = seedHash(stroke.id)
-            for strand in 0..<3 {
-                let strandAlpha = alpha * (strand == 0 ? 0.65 : 0.28)
-                cg.setStrokeColor(baseColor.withAlphaComponent(strandAlpha).cgColor)
-                let spread = CGFloat(strand) * max(0.7, CGFloat(stroke.baseWidth) * zoom * 0.22)
+        if stroke.sketchStyle != .clean {
+            cg.setStrokeColor(baseColor.withAlphaComponent(alpha).cgColor)
+            let w = max(1.2, CGFloat(stroke.baseWidth) * zoom)
+            let amp: CGFloat = (stroke.sketchStyle == .rough ? 6.5 : 3.0) * CGFloat(stroke.sketchIntensity)
+            drawStylizedOrganicPolyline(
+                viewPoints,
+                seedKey: stroke.id,
+                baseWidth: w,
+                amplitude: amp,
+                rough: stroke.sketchStyle == .rough,
+                intensity: CGFloat(stroke.sketchIntensity),
+                cg: cg
+            )
+            cg.setLineDash(phase: 0, lengths: [])
+        } else {
+            switch stroke.brushKind {
+            case .monoline:
+                cg.setStrokeColor(baseColor.withAlphaComponent(alpha).cgColor)
                 for i in 1..<stroke.points.count {
                     let p0 = stroke.points[i - 1]
                     let p1 = stroke.points[i]
-                    let jx0 = deterministicJitter(seed &+ UInt64(strand * 31), index: i * 2, amplitude: spread)
-                    let jy0 = deterministicJitter(seed &+ UInt64(strand * 31), index: i * 2 + 1, amplitude: spread)
-                    let v0 = CanvasMath.worldToView(CGPoint(x: p0.x, y: p0.y), viewport: viewport)
-                    let v1 = CanvasMath.worldToView(CGPoint(x: p1.x, y: p1.y), viewport: viewport)
+                    let v0 = viewPoints[i - 1]
+                    let v1 = viewPoints[i]
                     let avgP = (p0.pressure + p1.pressure) / 2.0
-                    let w = max(0.8, CGFloat(stroke.baseWidth) * zoom * CGFloat(0.35 + avgP * 0.55) * (strand == 0 ? 0.8 : 0.45))
+                    let w = max(1.0, CGFloat(stroke.baseWidth) * zoom * CGFloat(0.65 + avgP * 0.65))
                     cg.setLineWidth(w)
-                    cg.move(to: CGPoint(x: v0.x + jx0, y: v0.y + jy0))
-                    cg.addLine(to: CGPoint(x: v1.x + jx0, y: v1.y + jy0))
+                    cg.move(to: v0)
+                    cg.addLine(to: v1)
                     cg.strokePath()
                 }
-            }
 
-        case .marker:
-            // Smooth translucent Copic-style coloring marker rendered in a single transparency layer
-            cg.setAlpha(alpha * 0.65)
-            cg.beginTransparencyLayer(auxiliaryInfo: nil)
-            cg.setStrokeColor(baseColor.cgColor)
-            cg.setLineCap(.square)
-            cg.setLineJoin(.round)
-            cg.setLineWidth(max(3.0, CGFloat(stroke.baseWidth) * zoom * 1.45))
-            let v0 = CanvasMath.worldToView(CGPoint(x: stroke.points[0].x, y: stroke.points[0].y), viewport: viewport)
-            cg.move(to: v0)
-            for p in stroke.points.dropFirst() {
-                cg.addLine(to: CanvasMath.worldToView(CGPoint(x: p.x, y: p.y), viewport: viewport))
-            }
-            cg.strokePath()
-            cg.endTransparencyLayer()
+            case .pencil:
+                // Textured graphite sketching brush: fine deterministic multi-strand grain
+                let seed = seedHash(stroke.id)
+                for strand in 0..<3 {
+                    let strandAlpha = alpha * (strand == 0 ? 0.65 : 0.28)
+                    cg.setStrokeColor(baseColor.withAlphaComponent(strandAlpha).cgColor)
+                    let spread = CGFloat(strand) * max(0.7, CGFloat(stroke.baseWidth) * zoom * 0.22)
+                    for i in 1..<stroke.points.count {
+                        let p0 = stroke.points[i - 1]
+                        let p1 = stroke.points[i]
+                        let jx0 = deterministicJitter(seed &+ UInt64(strand * 31), index: i * 2, amplitude: spread)
+                        let jy0 = deterministicJitter(seed &+ UInt64(strand * 31), index: i * 2 + 1, amplitude: spread)
+                        let v0 = viewPoints[i - 1]
+                        let v1 = viewPoints[i]
+                        let avgP = (p0.pressure + p1.pressure) / 2.0
+                        let w = max(0.8, CGFloat(stroke.baseWidth) * zoom * CGFloat(0.35 + avgP * 0.55) * (strand == 0 ? 0.8 : 0.45))
+                        cg.setLineWidth(w)
+                        cg.move(to: CGPoint(x: v0.x + jx0, y: v0.y + jy0))
+                        cg.addLine(to: CGPoint(x: v1.x + jx0, y: v1.y + jy0))
+                        cg.strokePath()
+                    }
+                }
 
-        case .ink:
-            // Expressive calligraphy ink brush with strong pressure and natural start/end taper
-            cg.setStrokeColor(baseColor.withAlphaComponent(alpha).cgColor)
-            let total = stroke.points.count - 1
-            for i in 1..<stroke.points.count {
-                let p0 = stroke.points[i - 1]
-                let p1 = stroke.points[i]
-                let v0 = CanvasMath.worldToView(CGPoint(x: p0.x, y: p0.y), viewport: viewport)
-                let v1 = CanvasMath.worldToView(CGPoint(x: p1.x, y: p1.y), viewport: viewport)
-                let avgP = (p0.pressure + p1.pressure) / 2.0
-                let t = Double(i) / Double(max(total, 1))
-                let taper = min(1.0, min(t * 6.0, (1.0 - t) * 6.0) + 0.25)
-                let w = max(1.0, CGFloat(stroke.baseWidth) * zoom * CGFloat((0.25 + avgP * 1.35) * taper))
-                cg.setLineWidth(w)
-                cg.move(to: v0)
-                cg.addLine(to: v1)
-                cg.strokePath()
-            }
-
-        case .airbrush:
-            // Soft layered airbrush halo for smooth shading and coloring
-            let passes: [(scale: CGFloat, a: CGFloat)] = [
-                (2.2, alpha * 0.10),
-                (1.5, alpha * 0.16),
-                (0.9, alpha * 0.26)
-            ]
-            for pass in passes {
+            case .marker:
+                // Smooth translucent Copic-style coloring marker rendered in a single transparency layer
+                cg.setAlpha(alpha * 0.65)
                 cg.beginTransparencyLayer(auxiliaryInfo: nil)
-                cg.setStrokeColor(baseColor.withAlphaComponent(pass.a).cgColor)
-                cg.setLineWidth(max(3.0, CGFloat(stroke.baseWidth) * zoom * pass.scale))
-                let v0 = CanvasMath.worldToView(CGPoint(x: stroke.points[0].x, y: stroke.points[0].y), viewport: viewport)
-                cg.move(to: v0)
-                for p in stroke.points.dropFirst() {
-                    cg.addLine(to: CanvasMath.worldToView(CGPoint(x: p.x, y: p.y), viewport: viewport))
+                cg.setStrokeColor(baseColor.cgColor)
+                cg.setLineCap(.square)
+                cg.setLineJoin(.round)
+                cg.setLineWidth(max(3.0, CGFloat(stroke.baseWidth) * zoom * 1.45))
+                cg.move(to: viewPoints[0])
+                for pt in viewPoints.dropFirst() {
+                    cg.addLine(to: pt)
                 }
                 cg.strokePath()
                 cg.endTransparencyLayer()
+
+            case .ink:
+                // Expressive calligraphy ink brush with strong pressure and natural start/end taper
+                cg.setStrokeColor(baseColor.withAlphaComponent(alpha).cgColor)
+                let total = stroke.points.count - 1
+                for i in 1..<stroke.points.count {
+                    let p0 = stroke.points[i - 1]
+                    let p1 = stroke.points[i]
+                    let v0 = viewPoints[i - 1]
+                    let v1 = viewPoints[i]
+                    let avgP = (p0.pressure + p1.pressure) / 2.0
+                    let t = Double(i) / Double(max(total, 1))
+                    let taper = min(1.0, min(t * 6.0, (1.0 - t) * 6.0) + 0.25)
+                    let w = max(1.0, CGFloat(stroke.baseWidth) * zoom * CGFloat((0.25 + avgP * 1.35) * taper))
+                    cg.setLineWidth(w)
+                    cg.move(to: v0)
+                    cg.addLine(to: v1)
+                    cg.strokePath()
+                }
+
+            case .airbrush:
+                // Soft layered airbrush halo for smooth shading and coloring
+                let passes: [(scale: CGFloat, a: CGFloat)] = [
+                    (2.2, alpha * 0.10),
+                    (1.5, alpha * 0.16),
+                    (0.9, alpha * 0.26)
+                ]
+                for pass in passes {
+                    cg.beginTransparencyLayer(auxiliaryInfo: nil)
+                    cg.setStrokeColor(baseColor.withAlphaComponent(pass.a).cgColor)
+                    cg.setLineWidth(max(3.0, CGFloat(stroke.baseWidth) * zoom * pass.scale))
+                    cg.move(to: viewPoints[0])
+                    for pt in viewPoints.dropFirst() {
+                        cg.addLine(to: pt)
+                    }
+                    cg.strokePath()
+                    cg.endTransparencyLayer()
+                }
             }
+            cg.setLineDash(phase: 0, lengths: [])
         }
         cg.restoreGState()
+
+        // Centered multi-line label inside closed QuickShape / hand-drawn polygons
+        if !stroke.label.isEmpty && editingStrokeID != stroke.id, let box = BoardLayoutEngine.strokeBounds(stroke) {
+            let vr = CanvasMath.worldRectToView(box, viewport: viewport)
+            let fontSize = max(9.0, CGFloat(stroke.labelFontSize) * zoom)
+            let textCol = AxolotlPalette.nsColor(fromHex: stroke.labelColorHex ?? "#F3F5F9")
+            let para = NSMutableParagraphStyle()
+            para.alignment = .center
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: NSFont.systemFont(ofSize: fontSize, weight: .semibold),
+                .foregroundColor: textCol,
+                .paragraphStyle: para
+            ]
+            let maxW = max(36.0, vr.width * 0.72)
+            let boundsRect = (stroke.label as NSString).boundingRect(
+                with: NSSize(width: maxW, height: max(24.0, vr.height * 0.72)),
+                options: [.usesLineFragmentOrigin, .usesFontLeading],
+                attributes: attrs
+            )
+            let drawH = min(max(boundsRect.height + 4, fontSize + 4), max(24.0, vr.height * 0.8))
+            let textRect = CGRect(x: vr.midX - maxW / 2.0, y: vr.midY - drawH / 2.0, width: maxW, height: drawH)
+            (stroke.label as NSString).draw(with: textRect, options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: attrs)
+        }
     }
 
     private func drawSelectionHandles(for item: BoardItem, cg: CGContext) {
@@ -4258,56 +4457,91 @@ public final class InfiniteCanvasView: NSView {
         return h
     }
 
-    /// Draws a single stylized organic hand-inked stroke with subtle low-frequency wave wobble
-    /// and gentle calligraphic width modulation (cleaner and more natural than messy double lines).
+    /// Draws a stylized organic hand-inked stroke with clearly visible continuous wave wobble,
+    /// natural calligraphic thickness variation, and scalable intensity (`0.2 ... 3.0`).
+    /// In `.rough` mode, adds a crisp secondary sketch pass with slight phase offset and corner energy.
     private func drawStylizedOrganicPolyline(
         _ pts: [CGPoint],
         seedKey: String,
         baseWidth: CGFloat,
         amplitude: CGFloat,
         rough: Bool,
+        intensity: CGFloat = 1.0,
         cg: CGContext
     ) {
         guard pts.count >= 2 else { return }
         let seed = seedHash(seedKey)
-        let phase = Double(seed % 628) / 100.0
-        let freq = rough ? 0.085 : 0.042
+        let isClosedLoop = hypot(pts.last!.x - pts.first!.x, pts.last!.y - pts.first!.y) < 4.0
 
-        // Resample polyline into smooth ~10 pt steps
-        var dense: [CGPoint] = [pts[0]]
-        var totalLen: CGFloat = 0
+        // Compute total perimeter so wave frequency adapts nicely to both small and large shapes
+        var perimeter: CGFloat = 0
         for i in 1..<pts.count {
-            let a = pts[i - 1]
-            let b = pts[i]
-            let segLen = hypot(b.x - a.x, b.y - a.y)
-            guard segLen > 0.5 else { continue }
-            let subSteps = max(1, Int(ceil(segLen / 10.0)))
-            let nx = -(b.y - a.y) / segLen
-            let ny = (b.x - a.x) / segLen
-            for s in 1...subSteps {
-                let t = CGFloat(s) / CGFloat(subSteps)
-                let dist = totalLen + segLen * t
-                let env = sin(Double(t) * .pi) // keeps corners/endpoints anchored cleanly
-                let wave = sin(Double(dist) * freq + phase) * 0.65 + sin(Double(dist) * freq * 2.3 + phase * 1.7) * 0.35
-                let offset = CGFloat(wave * env) * amplitude
-                let px = a.x + (b.x - a.x) * t + nx * offset
-                let py = a.y + (b.y - a.y) * t + ny * offset
-                dense.append(CGPoint(x: px, y: py))
-            }
-            totalLen += segLen
+            perimeter += hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y)
         }
+        guard perimeter > 2.0 else { return }
 
-        guard dense.count >= 2 else { return }
-        let n = dense.count - 1
-        for i in 1..<dense.count {
-            let frac = Double(i) / Double(max(n, 1))
-            // Subtle organic ink pressure modulation along the stroke
-            let widthMod = 0.82 + 0.32 * sin(frac * .pi * 3.0 + phase)
-            let w = max(1.0, baseWidth * CGFloat(rough ? widthMod * 1.08 : widthMod))
-            cg.setLineWidth(w)
-            cg.move(to: dense[i - 1])
-            cg.addLine(to: dense[i])
-            cg.strokePath()
+        let targetStep = max(6.0, min(22.0, perimeter / 72.0))
+        let passCount = rough ? 2 : 1
+
+        for pass in 0..<passCount {
+            let passSeed = seed &+ UInt64(pass * 7919)
+            let phase = Double(passSeed % 628) / 100.0
+            let cycles = rough ? (5.5 + Double(intensity) * 2.5) : (3.2 + Double(intensity) * 1.1)
+            let freq = (cycles * .pi * 2.0) / max(Double(perimeter), 60.0)
+            let passAmp = amplitude * (pass == 0 ? 1.0 : 0.72)
+
+            var dense: [CGPoint] = []
+            dense.reserveCapacity(80)
+            var distSoFar: CGFloat = 0
+            var sampleIdx = 0
+
+            for i in 1..<pts.count {
+                let a = pts[i - 1]
+                let b = pts[i]
+                let segLen = hypot(b.x - a.x, b.y - a.y)
+                guard segLen > 0.3 else { continue }
+                let subSteps = max(1, Int(ceil(segLen / targetStep)))
+                let nx = -(b.y - a.y) / segLen
+                let ny = (b.x - a.x) / segLen
+
+                let startStep = (i == 1) ? 0 : 1
+                for s in startStep...subSteps {
+                    let t = CGFloat(s) / CGFloat(subSteps)
+                    let dist = distSoFar + segLen * t
+                    // Keep open endpoints anchored while letting closed shapes/polygons flow organically
+                    let openFrac = dist / max(perimeter, 1.0)
+                    let env: Double = isClosedLoop ? 1.0 : sin(Double(openFrac) * .pi)
+                    let primaryWave = sin(Double(dist) * freq + phase) * 0.62
+                        + sin(Double(dist) * freq * 2.15 + phase * 1.7) * 0.38
+                    let roughMicro = rough
+                        ? Double(deterministicJitter(passSeed, index: sampleIdx, amplitude: 0.42))
+                        : 0.0
+                    let offset = CGFloat((primaryWave + roughMicro) * env) * passAmp
+                    let px = a.x + (b.x - a.x) * t + nx * offset
+                    let py = a.y + (b.y - a.y) * t + ny * offset
+                    dense.append(CGPoint(x: px, y: py))
+                    sampleIdx += 1
+                }
+                distSoFar += segLen
+            }
+
+            guard dense.count >= 2 else { continue }
+            cg.saveGState()
+            if pass == 1 {
+                cg.setAlpha(0.52)
+            }
+            let n = dense.count - 1
+            for i in 1..<dense.count {
+                let frac = Double(i) / Double(max(n, 1))
+                let widthMod = 0.76 + (0.36 + 0.14 * Double(intensity)) * sin(frac * .pi * 4.0 + phase)
+                let passScale: CGFloat = (pass == 0) ? 1.0 : 0.68
+                let w = max(1.0, baseWidth * passScale * CGFloat(max(0.45, widthMod)))
+                cg.setLineWidth(w)
+                cg.move(to: dense[i - 1])
+                cg.addLine(to: dense[i])
+                cg.strokePath()
+            }
+            cg.restoreGState()
         }
     }
 
@@ -4316,6 +4550,8 @@ public final class InfiniteCanvasView: NSView {
         color: NSColor,
         lineWidth: CGFloat,
         style: SketchStyle,
+        intensity: CGFloat,
+        zoom: CGFloat,
         borderStyle: ConnectionLineStyle,
         dashSpacing: CGFloat,
         seedKey: String,
@@ -4335,7 +4571,9 @@ public final class InfiniteCanvasView: NSView {
             return
         }
 
-        let amp: CGFloat = (style == .rough) ? 2.4 : 1.15
+        // Compensate for world-space zoom so sketchy/rough wobble is clearly visible at every zoom level
+        let screenAmp: CGFloat = (style == .rough ? 6.5 : 3.0) * intensity
+        let amp: CGFloat = screenAmp / max(zoom, 0.30)
         cg.saveGState()
         cg.setStrokeColor(color.cgColor)
         cg.setLineCap(.round)
@@ -4364,7 +4602,7 @@ public final class InfiniteCanvasView: NSView {
                 CGPoint(x: rect.midX, y: rect.minY)
             ]
         case .ellipse, .pill:
-            let steps = 28
+            let steps = 32
             var ring: [CGPoint] = []
             ring.reserveCapacity(steps + 1)
             let rx = rect.width / 2.0
@@ -4375,7 +4613,15 @@ public final class InfiniteCanvasView: NSView {
             }
             outline = ring
         }
-        drawStylizedOrganicPolyline(outline, seedKey: seedKey, baseWidth: lineWidth, amplitude: amp, rough: style == .rough, cg: cg)
+        drawStylizedOrganicPolyline(
+            outline,
+            seedKey: seedKey,
+            baseWidth: lineWidth,
+            amplitude: amp,
+            rough: style == .rough,
+            intensity: intensity,
+            cg: cg
+        )
         cg.restoreGState()
     }
 

@@ -109,6 +109,8 @@ public struct BoardItem: Codable, Identifiable, Equatable, Sendable {
     public var fillOpacity: Double
     /// Excalidraw-style stroke rendering mode (`clean`, `sketchy`, `rough`).
     public var sketchStyle: SketchStyle
+    /// Multiplier for sketch wobble intensity (`0.2` subtle .. `3.0` exaggerated, default `1.0`).
+    public var sketchIntensity: Double
     /// Optional image asset displayed clipped inside a shape or frame background.
     public var backgroundImageFilename: String?
 
@@ -192,6 +194,7 @@ public struct BoardItem: Codable, Identifiable, Equatable, Sendable {
         opacity: Double = 1.0,
         fillOpacity: Double? = nil,
         sketchStyle: SketchStyle = .clean,
+        sketchIntensity: Double = 1.0,
         backgroundImageFilename: String? = nil,
         cropX: Double = 0.0,
         cropY: Double = 0.0,
@@ -234,6 +237,7 @@ public struct BoardItem: Codable, Identifiable, Equatable, Sendable {
         let defaultFill: Double = (kind == .frame) ? 0.14 : 0.92
         self.fillOpacity = min(max(fillOpacity ?? defaultFill, 0.0), 1.0)
         self.sketchStyle = sketchStyle
+        self.sketchIntensity = min(max(sketchIntensity, 0.2), 3.0)
         self.backgroundImageFilename = backgroundImageFilename
         self.cropX = min(max(cropX, 0.0), 0.95)
         self.cropY = min(max(cropY, 0.0), 0.95)
@@ -264,7 +268,7 @@ public struct BoardItem: Codable, Identifiable, Equatable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case id, kind, x, y, width, height, rotationDegrees, zIndex
-        case colorHex, strokeColorHex, textColorHex, opacity, fillOpacity, sketchStyle, backgroundImageFilename
+        case colorHex, strokeColorHex, textColorHex, opacity, fillOpacity, sketchStyle, sketchIntensity, backgroundImageFilename
         case cropX, cropY, cropWidth, cropHeight, flipHorizontal, flipVertical, isGrayscale
         case title, textContent, codeLanguage, shapeKind, fontSize, strokeWidth
         case titleAlignment, borderStyle, dashSpacing
@@ -288,6 +292,7 @@ public struct BoardItem: Codable, Identifiable, Equatable, Sendable {
         opacity = try c.decodeIfPresent(Double.self, forKey: .opacity) ?? 1.0
         fillOpacity = try c.decodeIfPresent(Double.self, forKey: .fillOpacity) ?? (kind == .frame ? 0.14 : 0.92)
         sketchStyle = try c.decodeIfPresent(SketchStyle.self, forKey: .sketchStyle) ?? .clean
+        sketchIntensity = min(max(try c.decodeIfPresent(Double.self, forKey: .sketchIntensity) ?? 1.0, 0.2), 3.0)
         backgroundImageFilename = try c.decodeIfPresent(String.self, forKey: .backgroundImageFilename)
         cropX = try c.decodeIfPresent(Double.self, forKey: .cropX) ?? 0.0
         cropY = try c.decodeIfPresent(Double.self, forKey: .cropY) ?? 0.0
@@ -363,6 +368,7 @@ public struct BoardConnection: Codable, Identifiable, Equatable, Sendable {
     public var dashSpacing: Double
     public var curveStyle: ConnectionCurveStyle
     public var sketchStyle: SketchStyle
+    public var sketchIntensity: Double
     public var label: String
     public var labelFontSize: Double
     public var labelColorHex: String?
@@ -388,6 +394,7 @@ public struct BoardConnection: Codable, Identifiable, Equatable, Sendable {
         dashSpacing: Double = 8.0,
         curveStyle: ConnectionCurveStyle = .curved,
         sketchStyle: SketchStyle = .clean,
+        sketchIntensity: Double = 1.0,
         label: String = "",
         labelFontSize: Double = 12.0,
         labelColorHex: String? = nil,
@@ -412,6 +419,7 @@ public struct BoardConnection: Codable, Identifiable, Equatable, Sendable {
         self.dashSpacing = min(max(dashSpacing, 3.0), 36.0)
         self.curveStyle = curveStyle
         self.sketchStyle = sketchStyle
+        self.sketchIntensity = min(max(sketchIntensity, 0.2), 3.0)
         self.label = label
         self.labelFontSize = min(max(labelFontSize, 8.0), 64.0)
         self.labelColorHex = labelColorHex
@@ -427,7 +435,7 @@ public struct BoardConnection: Codable, Identifiable, Equatable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case id, fromItemID, toItemID, fromAnchor, toAnchor
         case startX, startY, endX, endY, colorHex, lineWidth
-        case style, dashSpacing, curveStyle, sketchStyle, label, labelFontSize, labelColorHex, labelPlacement
+        case style, dashSpacing, curveStyle, sketchStyle, sketchIntensity, label, labelFontSize, labelColorHex, labelPlacement
         case hasEndArrow, hasStartArrow, startHead, endHead
     }
 
@@ -448,6 +456,7 @@ public struct BoardConnection: Codable, Identifiable, Equatable, Sendable {
         dashSpacing = min(max(try c.decodeIfPresent(Double.self, forKey: .dashSpacing) ?? 8.0, 3.0), 36.0)
         curveStyle = try c.decodeIfPresent(ConnectionCurveStyle.self, forKey: .curveStyle) ?? .curved
         sketchStyle = try c.decodeIfPresent(SketchStyle.self, forKey: .sketchStyle) ?? .clean
+        sketchIntensity = min(max(try c.decodeIfPresent(Double.self, forKey: .sketchIntensity) ?? 1.0, 0.2), 3.0)
         label = try c.decodeIfPresent(String.self, forKey: .label) ?? ""
         labelFontSize = min(max(try c.decodeIfPresent(Double.self, forKey: .labelFontSize) ?? 12.0, 8.0), 64.0)
         labelColorHex = try c.decodeIfPresent(String.self, forKey: .labelColorHex)
@@ -486,6 +495,13 @@ public struct InkStroke: Codable, Identifiable, Equatable, Sendable {
     public var isClosed: Bool
     public var fillColorHex: String?
     public var fillOpacity: Double
+    public var sketchStyle: SketchStyle
+    public var sketchIntensity: Double
+    public var borderStyle: ConnectionLineStyle
+    public var dashSpacing: Double
+    public var label: String
+    public var labelFontSize: Double
+    public var labelColorHex: String?
 
     public init(
         id: String = UUID().uuidString,
@@ -496,7 +512,14 @@ public struct InkStroke: Codable, Identifiable, Equatable, Sendable {
         strokeOpacity: Double = 1.0,
         isClosed: Bool = false,
         fillColorHex: String? = nil,
-        fillOpacity: Double = 0.0
+        fillOpacity: Double = 0.0,
+        sketchStyle: SketchStyle = .clean,
+        sketchIntensity: Double = 1.0,
+        borderStyle: ConnectionLineStyle = .solid,
+        dashSpacing: Double = 8.0,
+        label: String = "",
+        labelFontSize: Double = 14.0,
+        labelColorHex: String? = nil
     ) {
         self.id = id
         self.points = points
@@ -507,10 +530,18 @@ public struct InkStroke: Codable, Identifiable, Equatable, Sendable {
         self.isClosed = isClosed
         self.fillColorHex = fillColorHex
         self.fillOpacity = min(max(fillOpacity, 0.0), 1.0)
+        self.sketchStyle = sketchStyle
+        self.sketchIntensity = min(max(sketchIntensity, 0.2), 3.0)
+        self.borderStyle = borderStyle
+        self.dashSpacing = min(max(dashSpacing, 3.0), 36.0)
+        self.label = label
+        self.labelFontSize = min(max(labelFontSize, 8.0), 96.0)
+        self.labelColorHex = labelColorHex
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, points, colorHex, baseWidth, brushKind, strokeOpacity, isClosed, fillColorHex, fillOpacity
+        case sketchStyle, sketchIntensity, borderStyle, dashSpacing, label, labelFontSize, labelColorHex
     }
 
     public init(from decoder: Decoder) throws {
@@ -524,6 +555,13 @@ public struct InkStroke: Codable, Identifiable, Equatable, Sendable {
         isClosed = try c.decodeIfPresent(Bool.self, forKey: .isClosed) ?? false
         fillColorHex = try c.decodeIfPresent(String.self, forKey: .fillColorHex)
         fillOpacity = min(max(try c.decodeIfPresent(Double.self, forKey: .fillOpacity) ?? 0.0, 0.0), 1.0)
+        sketchStyle = try c.decodeIfPresent(SketchStyle.self, forKey: .sketchStyle) ?? .clean
+        sketchIntensity = min(max(try c.decodeIfPresent(Double.self, forKey: .sketchIntensity) ?? 1.0, 0.2), 3.0)
+        borderStyle = try c.decodeIfPresent(ConnectionLineStyle.self, forKey: .borderStyle) ?? .solid
+        dashSpacing = min(max(try c.decodeIfPresent(Double.self, forKey: .dashSpacing) ?? 8.0, 3.0), 36.0)
+        label = try c.decodeIfPresent(String.self, forKey: .label) ?? ""
+        labelFontSize = min(max(try c.decodeIfPresent(Double.self, forKey: .labelFontSize) ?? 14.0, 8.0), 96.0)
+        labelColorHex = try c.decodeIfPresent(String.self, forKey: .labelColorHex)
     }
 }
 

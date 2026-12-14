@@ -503,4 +503,34 @@ final class AxolotlCoreTests: XCTestCase {
         XCTAssertEqual(restored.width, 980, accuracy: 2.0)
         XCTAssertEqual(restored.height, 640, accuracy: 2.0)
     }
+
+    @MainActor
+    func testSketchStyleIntensityAndLabelOnStrokesAndShapes() throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("AxolotlSketchLabel-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let store = ProjectStore(rootDirectory: tempDir)
+        let bc = BoardController(store: store)
+        let stroke = InkStroke(
+            points: [InkPoint(x: 0, y: 0), InkPoint(x: 120, y: 0), InkPoint(x: 120, y: 80), InkPoint(x: 0, y: 80), InkPoint(x: 0, y: 0)],
+            isClosed: true
+        )
+        bc.addStroke(stroke)
+        bc.selectedStrokeIDs = [stroke.id]
+        bc.setSelectionSketchStyle(.rough)
+        bc.setSelectionSketchIntensity(2.4, recordUndo: true)
+        bc.updateStroke(id: stroke.id, recordUndo: false) { $0.label = "Polygon Label" }
+        bc.setSelectionTextColor("#FFE082")
+        bc.setSelectionFontSize(18.0, recordUndo: false)
+        bc.flushPendingSave()
+
+        let reloaded = try XCTUnwrap(store.loadProject(id: bc.project.id))
+        let saved = try XCTUnwrap(reloaded.strokes.first(where: { $0.id == stroke.id }))
+        XCTAssertEqual(saved.sketchStyle, .rough)
+        XCTAssertEqual(saved.sketchIntensity, 2.4, accuracy: 0.01)
+        XCTAssertEqual(saved.label, "Polygon Label")
+        XCTAssertEqual(saved.labelColorHex, "#FFE082")
+        XCTAssertEqual(saved.labelFontSize, 18.0, accuracy: 0.01)
+    }
 }

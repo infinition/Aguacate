@@ -16,6 +16,7 @@ public final class BoardController: ObservableObject {
     @Published public var activeBrushKind: InkBrushKind = .monoline
     @Published public var activeBrushOpacity: Double = 1.0
     @Published public var activeSketchStyle: SketchStyle = .clean
+    @Published public var activeSketchIntensity: Double = 1.0
     @Published public var activeConnectionStyle: ConnectionLineStyle = .solid
     @Published public var activeDashSpacing: Double = 8.0
     @Published public var activeConnectionCurve: ConnectionCurveStyle = .curved
@@ -41,6 +42,7 @@ public final class BoardController: ObservableObject {
     @Published public var isCommandPaletteOpen: Bool = false
     @Published public var editingTargetItemID: String?
     @Published public var editingTargetConnectionID: String?
+    @Published public var editingTargetStrokeID: String?
     @Published public var dismissPopoversToken: Int = 0
     @Published public var isClickThrough: Bool = false
     @Published public var isNavigatingCanvas: Bool = false
@@ -64,6 +66,7 @@ public final class BoardController: ObservableObject {
     public var onRequestFitAll: (() -> Void)?
     public var onRequestFitSelection: (() -> Void)?
     public var onRequestBeginCrop: (() -> Void)?
+    public var onRequestBeginInlineTextEdit: (() -> Void)?
     public var onRequestFocusWindow: (() -> Void)?
     public var onRequestCenterWorldPoint: (() -> CGPoint)?
 
@@ -206,13 +209,16 @@ public final class BoardController: ObservableObject {
 
     public func setSelectionFontSize(_ size: Double, recordUndo: Bool = true) {
         let clamped = min(max(size, 8.0), 120.0)
-        guard selectionSupportsTextSize else { return }
+        guard selectionSupportsTextSize || !selectedStrokeIDs.isEmpty else { return }
         if recordUndo { pushUndoSnapshot() }
         for idx in project.items.indices where selectedItemIDs.contains(project.items[idx].id) && !project.items[idx].isLocked {
             let k = project.items[idx].kind
             if k == .plainText || k == .markdown || k == .code || k == .shape || k == .frame {
                 project.items[idx].fontSize = clamped
             }
+        }
+        for idx in project.strokes.indices where selectedStrokeIDs.contains(project.strokes[idx].id) {
+            project.strokes[idx].labelFontSize = clamped
         }
         scheduleSave()
         onCanvasNeedsRedraw?()
@@ -288,7 +294,7 @@ public final class BoardController: ObservableObject {
             activeConnectionBidirectional = bidirectional
             activeStartHead = bidirectional ? .arrow : .none
         }
-        guard !selectedConnectionIDs.isEmpty || !selectedItemIDs.isEmpty else { return }
+        guard !selectedConnectionIDs.isEmpty || !selectedItemIDs.isEmpty || !selectedStrokeIDs.isEmpty else { return }
         pushUndoSnapshot()
         for idx in project.connections.indices where selectedConnectionIDs.contains(project.connections[idx].id) {
             project.connections[idx].style = style
@@ -302,6 +308,9 @@ public final class BoardController: ObservableObject {
                 project.items[idx].borderStyle = style
             }
         }
+        for idx in project.strokes.indices where selectedStrokeIDs.contains(project.strokes[idx].id) {
+            project.strokes[idx].borderStyle = style
+        }
         scheduleSave()
         onCanvasNeedsRedraw?()
     }
@@ -309,7 +318,7 @@ public final class BoardController: ObservableObject {
     public func setSelectionDashSpacing(_ spacing: Double, recordUndo: Bool = false) {
         let clamped = min(max(spacing, 3.0), 36.0)
         activeDashSpacing = clamped
-        guard !selectedConnectionIDs.isEmpty || !selectedItemIDs.isEmpty else { return }
+        guard !selectedConnectionIDs.isEmpty || !selectedItemIDs.isEmpty || !selectedStrokeIDs.isEmpty else { return }
         if recordUndo { pushUndoSnapshot() }
         for idx in project.connections.indices where selectedConnectionIDs.contains(project.connections[idx].id) {
             project.connections[idx].dashSpacing = clamped
@@ -319,12 +328,16 @@ public final class BoardController: ObservableObject {
                 project.items[idx].dashSpacing = clamped
             }
         }
+        for idx in project.strokes.indices where selectedStrokeIDs.contains(project.strokes[idx].id) {
+            project.strokes[idx].dashSpacing = clamped
+        }
         scheduleSave()
         onCanvasNeedsRedraw?()
     }
 
     public var selectionCurrentDashSpacing: Double {
         if let conn = primarySelectedConnection { return conn.dashSpacing }
+        if let stroke = primarySelectedStroke { return stroke.dashSpacing }
         if let item = primarySelectedShapeOrFrame { return item.dashSpacing }
         return activeDashSpacing
     }
@@ -364,10 +377,13 @@ public final class BoardController: ObservableObject {
     }
 
     public func setSelectionTextColor(_ hex: String) {
-        guard !selectedItemIDs.isEmpty else { return }
+        guard !selectedItemIDs.isEmpty || !selectedStrokeIDs.isEmpty else { return }
         pushUndoSnapshot()
         for idx in project.items.indices where selectedItemIDs.contains(project.items[idx].id) && !project.items[idx].isLocked {
             project.items[idx].textColorHex = hex
+        }
+        for idx in project.strokes.indices where selectedStrokeIDs.contains(project.strokes[idx].id) {
+            project.strokes[idx].labelColorHex = hex
         }
         scheduleSave()
         onCanvasNeedsRedraw?()
@@ -631,10 +647,20 @@ public final class BoardController: ObservableObject {
 
     public var selectionCurrentSketchStyle: SketchStyle {
         if let conn = primarySelectedConnection { return conn.sketchStyle }
+        if let stroke = primarySelectedStroke { return stroke.sketchStyle }
         if let item = project.items.first(where: { selectedItemIDs.contains($0.id) }) {
             return item.sketchStyle
         }
         return activeSketchStyle
+    }
+
+    public var selectionCurrentSketchIntensity: Double {
+        if let conn = primarySelectedConnection { return conn.sketchIntensity }
+        if let stroke = primarySelectedStroke { return stroke.sketchIntensity }
+        if let item = project.items.first(where: { selectedItemIDs.contains($0.id) }) {
+            return item.sketchIntensity
+        }
+        return activeSketchIntensity
     }
 
     public func setSelectionSketchStyle(_ style: SketchStyle) {
@@ -646,6 +672,27 @@ public final class BoardController: ObservableObject {
         }
         for idx in project.connections.indices where selectedConnectionIDs.contains(project.connections[idx].id) {
             project.connections[idx].sketchStyle = style
+        }
+        for idx in project.strokes.indices where selectedStrokeIDs.contains(project.strokes[idx].id) {
+            project.strokes[idx].sketchStyle = style
+        }
+        scheduleSave()
+        onCanvasNeedsRedraw?()
+    }
+
+    public func setSelectionSketchIntensity(_ intensity: Double, recordUndo: Bool = false) {
+        let clamped = min(max(intensity, 0.2), 3.0)
+        activeSketchIntensity = clamped
+        guard hasSelection else { return }
+        if recordUndo { pushUndoSnapshot() }
+        for idx in project.items.indices where selectedItemIDs.contains(project.items[idx].id) && !project.items[idx].isLocked {
+            project.items[idx].sketchIntensity = clamped
+        }
+        for idx in project.connections.indices where selectedConnectionIDs.contains(project.connections[idx].id) {
+            project.connections[idx].sketchIntensity = clamped
+        }
+        for idx in project.strokes.indices where selectedStrokeIDs.contains(project.strokes[idx].id) {
+            project.strokes[idx].sketchIntensity = clamped
         }
         scheduleSave()
         onCanvasNeedsRedraw?()
@@ -783,11 +830,12 @@ public final class BoardController: ObservableObject {
     }
 
     public var isQuickEditorOpen: Bool {
-        editingTargetItemID != nil || editingTargetConnectionID != nil
+        editingTargetItemID != nil || editingTargetConnectionID != nil || editingTargetStrokeID != nil
     }
 
     public func openQuickEditor(itemID: String) {
         editingTargetConnectionID = nil
+        editingTargetStrokeID = nil
         editingTargetItemID = itemID
         selectedItemIDs = [itemID]
         selectedConnectionIDs.removeAll()
@@ -798,6 +846,7 @@ public final class BoardController: ObservableObject {
 
     public func openQuickEditor(connectionID: String) {
         editingTargetItemID = nil
+        editingTargetStrokeID = nil
         editingTargetConnectionID = connectionID
         selectedConnectionIDs = [connectionID]
         selectedItemIDs.removeAll()
@@ -806,11 +855,31 @@ public final class BoardController: ObservableObject {
         onCanvasNeedsRedraw?()
     }
 
+    public func openQuickEditor(strokeID: String) {
+        editingTargetItemID = nil
+        editingTargetConnectionID = nil
+        editingTargetStrokeID = strokeID
+        selectedStrokeIDs = [strokeID]
+        selectedItemIDs.removeAll()
+        selectedConnectionIDs.removeAll()
+        onHUDVisibilityChanged?()
+        onCanvasNeedsRedraw?()
+    }
+
     public func closeQuickEditor() {
         guard isQuickEditorOpen else { return }
         editingTargetItemID = nil
         editingTargetConnectionID = nil
+        editingTargetStrokeID = nil
         onHUDVisibilityChanged?()
+    }
+
+    public func updateStroke(id: String, recordUndo: Bool = false, _ mutate: (inout InkStroke) -> Void) {
+        guard let idx = project.strokes.firstIndex(where: { $0.id == id }) else { return }
+        if recordUndo { pushUndoSnapshot() }
+        mutate(&project.strokes[idx])
+        scheduleSave()
+        onCanvasNeedsRedraw?()
     }
 
     public func dismissTransientPopovers() {

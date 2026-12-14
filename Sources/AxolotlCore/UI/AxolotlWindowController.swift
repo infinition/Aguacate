@@ -231,12 +231,13 @@ public final class AxolotlWindowController: NSWindowController, NSWindowDelegate
         }
         .store(in: &cancellables)
 
-        Publishers.CombineLatest(
+        Publishers.CombineLatest3(
             boardController.$isCommandPaletteOpen,
-            boardController.$isReadingMode
+            boardController.$isReadingMode,
+            boardController.$editingTargetStrokeID
         )
         .receive(on: RunLoop.main)
-        .sink { [weak self] _, _ in
+        .sink { [weak self] _, _, _ in
             self?.applyHUDVisibility()
         }
         .store(in: &cancellables)

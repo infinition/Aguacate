@@ -1472,6 +1472,11 @@ public struct SelectionInspectorHUD: View {
 
             Divider().frame(height: 16).opacity(0.3)
 
+            // Stylized organic stroke toggle + live intensity slider (works live on selected QuickShapes too)
+            sketchCycleButton
+
+            Divider().frame(height: 16).opacity(0.3)
+
             // Lazy Mouse toggle + live radius slider
             Button {
                 controller.setLazyMouseEnabled(!controller.preferences.lazyMouseEnabled)
@@ -1931,7 +1936,7 @@ public struct SelectionInspectorHUD: View {
             }
             .help(l10n.t("inspector.stroke_width"))
 
-            let borderStyle = shapeItem?.borderStyle ?? controller.activeBorderStyle
+            let borderStyle = shapeItem?.borderStyle ?? controller.primarySelectedStroke?.borderStyle ?? controller.activeBorderStyle
             Button {
                 let next: ConnectionLineStyle = (borderStyle == .solid) ? .dashed : .solid
                 controller.setSelectionConnectionStyle(next)
@@ -1967,9 +1972,67 @@ public struct SelectionInspectorHUD: View {
             sketchCycleButton
         }
 
-        // 2.5 Selected Freehand Ink Stroke Fill Color & Opacity (Closed Shapes)
+        // 2.5 Selected Freehand / QuickShape Ink Stroke Controls (Edit Text, Colors, Fill)
         if let stroke = controller.primarySelectedStroke {
             Divider().frame(height: 16).opacity(0.3)
+
+            Button {
+                controller.onRequestBeginInlineTextEdit?()
+            } label: {
+                Image(systemName: "character.cursor.ibeam")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .frame(width: 22, height: 21)
+                    .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 5))
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(l10n.t("inspector.edit_text"))
+
+            Button { showStrokePopover.toggle() } label: {
+                Circle()
+                    .strokeBorder(Color(nsColor: AxolotlPalette.nsColor(fromHex: stroke.colorHex)), lineWidth: 2.3)
+                    .frame(width: 14, height: 14)
+                    .frame(width: 21, height: 21)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(l10n.t("inspector.stroke_color"))
+            .popover(isPresented: $showStrokePopover, arrowEdge: .top) {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(l10n.t("inspector.stroke_color"))
+                        .font(.system(size: 11, weight: .semibold))
+                    ModernHueColorPicker(hex: Binding(
+                        get: { stroke.colorHex },
+                        set: { controller.setSelectionStrokeColor($0) }
+                    ))
+                }
+                .padding(12)
+                .frame(width: 230)
+            }
+
+            Button { showTextColorPopover.toggle() } label: {
+                Text("A")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(Color(nsColor: AxolotlPalette.nsColor(fromHex: stroke.labelColorHex ?? "#F3F5F9")))
+                    .frame(width: 21, height: 21)
+                    .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 5))
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(l10n.t("inspector.text_color"))
+            .popover(isPresented: $showTextColorPopover, arrowEdge: .top) {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(l10n.t("inspector.text_color"))
+                        .font(.system(size: 11, weight: .semibold))
+                    ModernHueColorPicker(hex: Binding(
+                        get: { stroke.labelColorHex ?? "#F3F5F9" },
+                        set: { controller.setSelectionTextColor($0) }
+                    ))
+                }
+                .padding(12)
+                .frame(width: 230)
+            }
+
             Button { showStrokeFillPopover.toggle() } label: {
                 HStack(spacing: 4) {
                     Image(systemName: stroke.fillOpacity > 0.05 ? "drop.fill" : "drop")
@@ -2031,9 +2094,22 @@ public struct SelectionInspectorHUD: View {
             }
         }
 
-        // 3. Shape / Frame Fill & Stroke Color swatches
+        // 3. Shape / Frame Fill & Stroke Color swatches + Direct In-Shape Text Edit
         if let shapeItem {
             Divider().frame(height: 16).opacity(0.3)
+            if shapeItem.kind == .shape || shapeItem.kind == .frame {
+                Button {
+                    controller.onRequestBeginInlineTextEdit?()
+                } label: {
+                    Image(systemName: "character.cursor.ibeam")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .frame(width: 22, height: 21)
+                        .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 5))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(l10n.t("inspector.edit_text"))
+            }
             Button { showFillPopover.toggle() } label: {
                 HStack(spacing: 4) {
                     RoundedRectangle(cornerRadius: 4)
@@ -2184,9 +2260,10 @@ public struct SelectionInspectorHUD: View {
         }
     }
 
+    @ViewBuilder
     private var sketchCycleButton: some View {
         let curSketch = controller.selectionCurrentSketchStyle
-        return Button {
+        Button {
             let next: SketchStyle = switch curSketch {
             case .clean: .sketchy
             case .sketchy: .rough
@@ -2208,6 +2285,24 @@ public struct SelectionInspectorHUD: View {
         }
         .buttonStyle(.plain)
         .help(l10n.t("sketch.tooltip"))
+
+        if curSketch != .clean {
+            HStack(spacing: 3) {
+                Slider(
+                    value: Binding(
+                        get: { controller.selectionCurrentSketchIntensity },
+                        set: { controller.setSelectionSketchIntensity($0, recordUndo: false) }
+                    ),
+                    in: 0.2...3.0
+                )
+                .frame(width: 54)
+                Text("\(Int(round(controller.selectionCurrentSketchIntensity * 100)))%")
+                    .font(.system(size: 9, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .frame(minWidth: 28)
+            }
+            .help(l10n.t("sketch.intensity"))
+        }
     }
 
     private func alignBtn(_ align: TextAlignmentMode, icon: String) -> some View {
@@ -2356,6 +2451,9 @@ public struct QuickEditorHUD: View {
         } else if let connID = controller.editingTargetConnectionID,
                   let conn = controller.project.connections.first(where: { $0.id == connID }) {
             connectionEditorCard(conn)
+        } else if let strokeID = controller.editingTargetStrokeID,
+                  let stroke = controller.project.strokes.first(where: { $0.id == strokeID }) {
+            strokeEditorCard(stroke)
         }
     }
 
@@ -2436,6 +2534,24 @@ public struct QuickEditorHUD: View {
                                         .controlSize(.small)
                                     }
                                 }
+                            }
+                        } else if item.kind == .shape {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(l10n.t("editor.title_placeholder"))
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundStyle(.secondary)
+                                TextEditor(text: Binding(
+                                    get: { item.title },
+                                    set: { val in
+                                        controller.updateItem(id: item.id, recordUndo: false) { $0.title = val }
+                                    }
+                                ))
+                                .font(.system(size: 12))
+                                .frame(height: 68)
+                                .scrollContentBackground(.hidden)
+                                .padding(6)
+                                .background(Color.black.opacity(0.25), in: RoundedRectangle(cornerRadius: 7))
+                                .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Color.white.opacity(0.14), lineWidth: 0.8))
                             }
                         } else if item.kind != .plainText {
                             VStack(alignment: .leading, spacing: 4) {
@@ -2604,6 +2720,26 @@ public struct QuickEditorHUD: View {
                                 }
                                 .pickerStyle(.segmented)
                                 .labelsHidden()
+                            }
+
+                            if item.sketchStyle != .clean {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    HStack {
+                                        Text(l10n.t("sketch.intensity"))
+                                            .font(.system(size: 10.5))
+                                            .foregroundStyle(.secondary)
+                                        Spacer()
+                                        Text("\(Int(round(item.sketchIntensity * 100)))%")
+                                            .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+                                    }
+                                    Slider(
+                                        value: Binding(
+                                            get: { item.sketchIntensity },
+                                            set: { controller.setSelectionSketchIntensity($0, recordUndo: false) }
+                                        ),
+                                        in: 0.2...3.0
+                                    )
+                                }
                             }
 
                             if item.borderStyle == .dashed {
@@ -2923,6 +3059,26 @@ public struct QuickEditorHUD: View {
                 .labelsHidden()
             }
 
+            if conn.sketchStyle != .clean {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text(l10n.t("sketch.intensity"))
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Text("\(Int(round(conn.sketchIntensity * 100)))%")
+                            .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+                    }
+                    Slider(
+                        value: Binding(
+                            get: { conn.sketchIntensity },
+                            set: { controller.setSelectionSketchIntensity($0, recordUndo: false) }
+                        ),
+                        in: 0.2...3.0
+                    )
+                }
+            }
+
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
                     Text(l10n.t("inspector.stroke_width"))
@@ -3020,6 +3176,183 @@ public struct QuickEditorHUD: View {
                     }
                 }
             ))
+
+            HStack {
+                Spacer()
+                Button(role: .destructive) {
+                    controller.closeQuickEditor()
+                    controller.deleteSelection()
+                } label: {
+                    Label(l10n.t("ctx.delete"), systemImage: "trash")
+                        .font(.system(size: 10.5))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+            }
+        }
+        .padding(12)
+        .frame(width: 304)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 13))
+        .overlay(RoundedRectangle(cornerRadius: 13).strokeBorder(Color.white.opacity(0.16), lineWidth: 0.9))
+        .shadow(color: Color.black.opacity(0.32), radius: 16, y: 6)
+    }
+
+    private func strokeEditorCard(_ stroke: InkStroke) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(Color(nsColor: AxolotlPalette.nsColor(fromHex: stroke.colorHex)))
+                    .frame(width: 9, height: 9)
+                Text(l10n.t("qedit.stroke_title"))
+                    .font(.system(size: 12.5, weight: .semibold))
+                Spacer()
+                Button(l10n.t("editor.done")) {
+                    controller.closeQuickEditor()
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.mini)
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text(l10n.t("qedit.stroke_text_placeholder"))
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                TextEditor(text: Binding(
+                    get: { stroke.label },
+                    set: { val in
+                        controller.updateStroke(id: stroke.id, recordUndo: false) { $0.label = val }
+                    }
+                ))
+                .font(.system(size: 12))
+                .frame(height: 58)
+                .scrollContentBackground(.hidden)
+                .padding(6)
+                .background(Color.black.opacity(0.25), in: RoundedRectangle(cornerRadius: 7))
+                .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Color.white.opacity(0.14), lineWidth: 0.8))
+            }
+
+            HStack(spacing: 6) {
+                Text(l10n.t("inspector.text_size"))
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
+                Slider(
+                    value: Binding(
+                        get: { stroke.labelFontSize },
+                        set: { controller.setSelectionFontSize($0, recordUndo: false) }
+                    ),
+                    in: 9...64
+                )
+                Text("\(Int(round(stroke.labelFontSize)))pt")
+                    .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                    .frame(minWidth: 28)
+            }
+
+            HStack(spacing: 6) {
+                Picker("", selection: Binding(
+                    get: { stroke.borderStyle },
+                    set: { controller.setSelectionConnectionStyle($0) }
+                )) {
+                    Text(l10n.t("arrow.solid")).tag(ConnectionLineStyle.solid)
+                    Text(l10n.t("arrow.dashed")).tag(ConnectionLineStyle.dashed)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+
+                Picker("", selection: Binding(
+                    get: { stroke.sketchStyle },
+                    set: { controller.setSelectionSketchStyle($0) }
+                )) {
+                    Text(l10n.t("sketch.clean")).tag(SketchStyle.clean)
+                    Text(l10n.t("sketch.sketchy")).tag(SketchStyle.sketchy)
+                    Text(l10n.t("sketch.rough")).tag(SketchStyle.rough)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+            }
+
+            if stroke.sketchStyle != .clean {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text(l10n.t("sketch.intensity"))
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Text("\(Int(round(stroke.sketchIntensity * 100)))%")
+                            .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+                    }
+                    Slider(
+                        value: Binding(
+                            get: { stroke.sketchIntensity },
+                            set: { controller.setSelectionSketchIntensity($0, recordUndo: false) }
+                        ),
+                        in: 0.2...3.0
+                    )
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text(l10n.t("inspector.stroke_width"))
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Text("\(Int(round(stroke.baseWidth))) pt")
+                        .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+                }
+                Slider(
+                    value: Binding(
+                        get: { stroke.baseWidth },
+                        set: { controller.setSelectionStrokeWidth($0, recordUndo: false) }
+                    ),
+                    in: 1...24
+                )
+            }
+
+            Picker("", selection: $colorTarget) {
+                Text(l10n.t("inspector.fill")).tag(ColorTarget.fill)
+                Text(l10n.t("qedit.stroke_short")).tag(ColorTarget.stroke)
+                Text(l10n.t("qedit.text_short")).tag(ColorTarget.text)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+
+            ModernHueColorPicker(hex: Binding(
+                get: {
+                    switch colorTarget {
+                    case .fill: return stroke.fillColorHex ?? stroke.colorHex
+                    case .stroke: return stroke.colorHex
+                    case .text: return stroke.labelColorHex ?? "#F3F5F9"
+                    }
+                },
+                set: { newHex in
+                    switch colorTarget {
+                    case .fill:
+                        controller.setSelectedStrokeFill(colorHex: newHex, recordUndo: false)
+                    case .stroke:
+                        controller.setSelectionStrokeColor(newHex)
+                    case .text:
+                        controller.setSelectionTextColor(newHex)
+                    }
+                }
+            ))
+
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text(l10n.t("inspector.fill_opacity"))
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Text("\(Int(round(stroke.fillOpacity * 100)))%")
+                        .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+                }
+                Slider(
+                    value: Binding(
+                        get: { stroke.fillOpacity },
+                        set: { controller.setSelectedStrokeFillOpacity($0, recordUndo: false) }
+                    ),
+                    in: 0.0...1.0
+                )
+            }
 
             HStack {
                 Spacer()
@@ -3435,6 +3768,26 @@ public struct BottomToolDockHUD: View {
                 .pickerStyle(.segmented)
                 .labelsHidden()
                 .frame(width: 155)
+            }
+
+            if controller.activeSketchStyle != .clean {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text(l10n.t("sketch.intensity"))
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Text("\(Int(round(controller.activeSketchIntensity * 100)))%")
+                            .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+                    }
+                    Slider(
+                        value: Binding(
+                            get: { controller.activeSketchIntensity },
+                            set: { controller.setSelectionSketchIntensity($0, recordUndo: false) }
+                        ),
+                        in: 0.2...3.0
+                    )
+                }
             }
         }
         .padding(12)

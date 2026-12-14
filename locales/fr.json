@@ -233,10 +233,15 @@
   "inspector.bg_image_clear": "Retirer",
 
   "sketch.title": "Style de trait",
-  "sketch.tooltip": "Basculer le style de trait façon Excalidraw (Net / Croquis / Brut)",
+  "sketch.tooltip": "Basculer le style de trait dessiné à la main (Net / Croquis / Brut)",
   "sketch.clean": "Net",
   "sketch.sketchy": "Croquis",
   "sketch.rough": "Brut",
+  "sketch.intensity": "Intensité de l'effet",
+
+  "inspector.edit_text": "Écrire dans la forme (Entrée)",
+  "qedit.stroke_title": "Forme tracée / Trait",
+  "qedit.stroke_text_placeholder": "Texte dans la forme...",
 
   "gesture.undo_tap": "Annuler (tap 2 doigts)",
   "gesture.redo_tap": "Rétablir (tap 3 doigts)",

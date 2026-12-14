@@ -233,10 +233,15 @@
   "inspector.bg_image_clear": "Remove",
 
   "sketch.title": "Stroke style",
-  "sketch.tooltip": "Toggle Excalidraw-style hand-drawn stroke (Clean / Sketch / Rough)",
+  "sketch.tooltip": "Toggle stylized hand-drawn stroke (Clean / Sketch / Rough)",
   "sketch.clean": "Clean",
   "sketch.sketchy": "Sketch",
   "sketch.rough": "Rough",
+  "sketch.intensity": "Effect intensity",
+
+  "inspector.edit_text": "Edit text inside shape (Enter)",
+  "qedit.stroke_title": "Drawn Shape / Stroke",
+  "qedit.stroke_text_placeholder": "Text inside shape...",
 
   "gesture.undo_tap": "Undo (2-finger tap)",
   "gesture.redo_tap": "Redo (3-finger tap)",
