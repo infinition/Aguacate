@@ -45,6 +45,7 @@ mkdir -p "$DIST_APP/Contents/Resources/locales"
 
 cp "$BIN_PATH" "$DIST_APP/Contents/MacOS/${APP_NAME}"
 cp "$ROOT_DIR/locales/"*.json "$DIST_APP/Contents/Resources/locales/"
+cp "$ROOT_DIR/Resources/"*.svg "$DIST_APP/Contents/Resources/"
 cp "$DIST_DIR/AppIcon.icns" "$DIST_APP/Contents/Resources/AppIcon.icns"
 
 cat > "$DIST_APP/Contents/Info.plist" <<EOF

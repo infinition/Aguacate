@@ -17,9 +17,7 @@ public final class AxolotlMenuBarController: NSObject, NSMenuDelegate {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         item.autosaveName = "com.infinition.Axolotl.statusItem"
         if let button = item.button {
-            let cfg = NSImage.SymbolConfiguration(pointSize: 13.5, weight: .medium)
-            let img = NSImage(systemSymbolName: "square.on.square.dashed", accessibilityDescription: "Axolotl")?
-                .withSymbolConfiguration(cfg)
+            let img = makeStatusIcon()
             img?.isTemplate = true
             button.image = img
             button.target = self
@@ -28,6 +26,34 @@ public final class AxolotlMenuBarController: NSObject, NSMenuDelegate {
             button.toolTip = L10n.shared.t("app.tooltip")
         }
         self.statusItem = item
+    }
+
+    private func makeStatusIcon() -> NSImage? {
+        if let url = locateMenuBarIcon(), let svg = NSImage(contentsOf: url) {
+            svg.size = NSSize(width: 18, height: 18)
+            return svg
+        }
+        let cfg = NSImage.SymbolConfiguration(pointSize: 13.5, weight: .medium)
+        return NSImage(systemSymbolName: "square.on.square.dashed", accessibilityDescription: "Axolotl")?
+            .withSymbolConfiguration(cfg)
+    }
+
+    private func locateMenuBarIcon() -> URL? {
+        var candidates: [URL] = []
+        if let resURL = Bundle.main.resourceURL {
+            candidates.append(resURL.appendingPathComponent("axolotl-menubar.svg"))
+            candidates.append(resURL.appendingPathComponent("Resources/axolotl-menubar.svg"))
+        }
+        let cwd = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+        candidates.append(cwd.appendingPathComponent("Resources/axolotl-menubar.svg"))
+        let sourceFallback = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Resources/axolotl-menubar.svg")
+        candidates.append(sourceFallback)
+        return candidates.first { FileManager.default.fileExists(atPath: $0.path) }
     }
 
     public func uninstall() {
