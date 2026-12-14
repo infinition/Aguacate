@@ -359,4 +359,50 @@ final class AxolotlCoreTests: XCTestCase {
         XCTAssertEqual(savedStroke?.fillColorHex, "#48DBFB")
         XCTAssertEqual(savedStroke?.fillOpacity ?? 0, 0.6, accuracy: 0.01)
     }
+
+    func testQuickShapeRecognizerDetectsLineCircleTriangleAndRectangle() throws {
+        // 1. Straight line
+        let linePts = (0...10).map { i in InkPoint(x: Double(i) * 20.0, y: Double(i) * 2.0 + sin(Double(i)) * 2.0) }
+        let lineRes = try XCTUnwrap(QuickShapeRecognizer.recognize(points: linePts))
+        XCTAssertEqual(lineRes.kind, .line)
+        XCTAssertFalse(lineRes.isClosed)
+        XCTAssertEqual(lineRes.points.count, 2)
+
+        // 2. Circle
+        let circlePts = (0...36).map { i -> InkPoint in
+            let a = Double(i) / 36.0 * .pi * 2.0
+            return InkPoint(x: 200 + cos(a) * 80, y: 200 + sin(a) * 80)
+        }
+        let circleRes = try XCTUnwrap(QuickShapeRecognizer.recognize(points: circlePts))
+        XCTAssertEqual(circleRes.kind, .circle)
+        XCTAssertTrue(circleRes.isClosed)
+
+        // 3. Triangle
+        var triPts: [InkPoint] = []
+        let tA = CGPoint(x: 100, y: 0), tB = CGPoint(x: 200, y: 180), tC = CGPoint(x: 0, y: 180)
+        for seg in [(tA, tB), (tB, tC), (tC, tA)] {
+            for k in 0..<8 {
+                let t = Double(k) / 8.0
+                triPts.append(InkPoint(x: Double(seg.0.x) + (Double(seg.1.x) - Double(seg.0.x)) * t, y: Double(seg.0.y) + (Double(seg.1.y) - Double(seg.0.y)) * t))
+            }
+        }
+        triPts.append(InkPoint(x: Double(tA.x), y: Double(tA.y)))
+        let triRes = try XCTUnwrap(QuickShapeRecognizer.recognize(points: triPts))
+        XCTAssertEqual(triRes.kind, .triangle)
+        XCTAssertTrue(triRes.isClosed)
+
+        // 4. Rectangle
+        var rectPts: [InkPoint] = []
+        let r0 = CGPoint(x: 0, y: 0), r1 = CGPoint(x: 240, y: 0), r2 = CGPoint(x: 240, y: 120), r3 = CGPoint(x: 0, y: 120)
+        for seg in [(r0, r1), (r1, r2), (r2, r3), (r3, r0)] {
+            for k in 0..<6 {
+                let t = Double(k) / 6.0
+                rectPts.append(InkPoint(x: Double(seg.0.x) + (Double(seg.1.x) - Double(seg.0.x)) * t, y: Double(seg.0.y) + (Double(seg.1.y) - Double(seg.0.y)) * t))
+            }
+        }
+        rectPts.append(InkPoint(x: 0, y: 0))
+        let rectRes = try XCTUnwrap(QuickShapeRecognizer.recognize(points: rectPts))
+        XCTAssertEqual(rectRes.kind, .rectangle)
+        XCTAssertTrue(rectRes.isClosed)
+    }
 }

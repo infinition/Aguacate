@@ -13,6 +13,8 @@ public final class BoardController: ObservableObject {
     @Published public var preferences: AxolotlPreferences
     @Published public var activeTool: CanvasTool = .select
     @Published public var activeShapeKind: ShapeKind = .roundedRect
+    @Published public var activeBrushKind: InkBrushKind = .monoline
+    @Published public var activeBrushOpacity: Double = 1.0
     @Published public var activeSketchStyle: SketchStyle = .clean
     @Published public var activeConnectionStyle: ConnectionLineStyle = .solid
     @Published public var activeDashSpacing: Double = 8.0
@@ -441,6 +443,64 @@ public final class BoardController: ObservableObject {
         if !isDemoMode { store.savePreferences(preferences) }
     }
 
+    public func selectBrushPreset(_ brush: InkBrushKind) {
+        activeBrushKind = brush
+        switch brush {
+        case .monoline:
+            activeBrushOpacity = 1.0
+            activeStrokeWidth = max(2.0, min(activeStrokeWidth, 8.0))
+        case .pencil:
+            activeBrushOpacity = 0.78
+            activeStrokeWidth = 2.5
+        case .marker:
+            activeBrushOpacity = 0.52
+            activeStrokeWidth = 14.0
+        case .ink:
+            activeBrushOpacity = 1.0
+            activeStrokeWidth = 5.5
+        case .airbrush:
+            activeBrushOpacity = 0.35
+            activeStrokeWidth = 22.0
+        }
+        if activeTool != .pen {
+            activeTool = .pen
+        }
+    }
+
+    public func fillStrokeWithBucket(id: String) {
+        guard let idx = project.strokes.firstIndex(where: { $0.id == id }) else { return }
+        pushUndoSnapshot()
+        project.strokes[idx].isClosed = true
+        project.strokes[idx].fillColorHex = activeColorHex
+        project.strokes[idx].fillOpacity = max(0.15, activeBrushOpacity)
+        scheduleSave()
+        onCanvasNeedsRedraw?()
+    }
+
+    public func fillItemWithBucket(id: String) {
+        guard let idx = project.items.firstIndex(where: { $0.id == id }), !project.items[idx].isLocked else { return }
+        pushUndoSnapshot()
+        switch project.items[idx].kind {
+        case .shape, .frame:
+            project.items[idx].colorHex = activeColorHex
+            project.items[idx].fillOpacity = max(0.15, activeBrushOpacity)
+        case .plainText:
+            project.items[idx].textColorHex = activeColorHex
+        default:
+            project.items[idx].strokeColorHex = activeColorHex
+        }
+        scheduleSave()
+        onCanvasNeedsRedraw?()
+    }
+
+    public func fillConnectionWithBucket(id: String) {
+        guard let idx = project.connections.firstIndex(where: { $0.id == id }) else { return }
+        pushUndoSnapshot()
+        project.connections[idx].colorHex = activeColorHex
+        scheduleSave()
+        onCanvasNeedsRedraw?()
+    }
+
     /// Erases any ink stroke points within `worldRadius` of `worldPoint`, cleanly splitting
     /// remaining segments into separate strokes so partial erasing feels like Procreate.
     @discardableResult
@@ -459,7 +519,13 @@ public final class BoardController: ObservableObject {
                 if d <= hitR {
                     touchedThisStroke = true
                     if currentRun.count >= 2 {
-                        nextStrokes.append(InkStroke(points: currentRun, colorHex: stroke.colorHex, baseWidth: stroke.baseWidth))
+                        nextStrokes.append(InkStroke(
+                            points: currentRun,
+                            colorHex: stroke.colorHex,
+                            baseWidth: stroke.baseWidth,
+                            brushKind: stroke.brushKind,
+                            strokeOpacity: stroke.strokeOpacity
+                        ))
                     }
                     currentRun.removeAll(keepingCapacity: true)
                 } else {
@@ -471,7 +537,13 @@ public final class BoardController: ObservableObject {
             } else {
                 didModify = true
                 if currentRun.count >= 2 {
-                    nextStrokes.append(InkStroke(points: currentRun, colorHex: stroke.colorHex, baseWidth: stroke.baseWidth))
+                    nextStrokes.append(InkStroke(
+                        points: currentRun,
+                        colorHex: stroke.colorHex,
+                        baseWidth: stroke.baseWidth,
+                        brushKind: stroke.brushKind,
+                        strokeOpacity: stroke.strokeOpacity
+                    ))
                 }
             }
         }
@@ -770,7 +842,7 @@ public final class BoardController: ObservableObject {
     public var activeStrokeWidth: Double {
         get { preferences.activeStrokeWidth }
         set {
-            let clamped = min(max(newValue, 1.0), 18.0)
+            let clamped = min(max(newValue, 1.0), 40.0)
             preferences.activeStrokeWidth = clamped
             if !isDemoMode { store.savePreferences(preferences) }
             if selectionSupportsStrokeWidth {

@@ -73,7 +73,7 @@ public final class InfiniteCanvasView: NSView {
         case marquee(startWorld: CGPoint, currentWorld: CGPoint)
         case drawingArrow(fromItemID: String?, fromAnchor: ConnectionAnchor, startWorld: CGPoint, currentWorld: CGPoint)
         case reconnectingArrow(connID: String, isStartEnd: Bool, didRecordUndo: Bool)
-        case drawingInk(points: [InkPoint], cursorWorld: CGPoint)
+        case drawingInk(points: [InkPoint], cursorWorld: CGPoint, quickSnapped: Bool, isClosedShape: Bool)
         case erasing(didRecordUndo: Bool)
         case creatingBox(kind: BoardItemKind, startWorld: CGPoint, currentWorld: CGPoint)
     }
@@ -105,6 +105,8 @@ public final class InfiniteCanvasView: NSView {
     }
     private var tapTracker: TrackpadTapTracker?
     private var pendingTapGestureWork: DispatchWorkItem?
+    private var quickShapeHoldWork: DispatchWorkItem?
+    private var lastInkMoveViewPoint: CGPoint = .zero
 
     // Hover media playback (strictly one active player at a time, zero idle CPU)
     private var hoveredItemID: String?
@@ -676,6 +678,7 @@ public final class InfiniteCanvasView: NSView {
             case "h": controller.activeTool = .hand; return
             case "p": controller.activeTool = .pen; return
             case "e": controller.activeTool = .eraser; return
+            case "b": controller.activeTool = .fillBucket; return
             case "a": controller.activeTool = .arrow; return
             case "f": controller.activeTool = .frame; return
             case "o": controller.activeTool = .shape; return
@@ -1572,10 +1575,14 @@ public final class InfiniteCanvasView: NSView {
 
         if controller.activeTool == .pen {
             let p = Double(event.pressure > 0.01 ? event.pressure : 0.5)
+            lastInkMoveViewPoint = viewPt
             dragMode = .drawingInk(
                 points: [InkPoint(x: Double(worldPt.x), y: Double(worldPt.y), pressure: p)],
-                cursorWorld: worldPt
+                cursorWorld: worldPt,
+                quickSnapped: false,
+                isClosedShape: false
             )
+            scheduleQuickShapeHoldTimer()
             needsDisplay = true
             return
         }
@@ -1585,6 +1592,11 @@ public final class InfiniteCanvasView: NSView {
             let hit = controller.eraseStrokes(atWorldPoint: worldPt, worldRadius: worldR, recordUndo: true)
             dragMode = .erasing(didRecordUndo: hit)
             needsDisplay = true
+            return
+        }
+
+        if controller.activeTool == .fillBucket {
+            handleFillBucketClick(atWorldPoint: worldPt)
             return
         }
 
@@ -1679,7 +1691,7 @@ public final class InfiniteCanvasView: NSView {
             controller.activeTool = .select
             beginInlineEditing(item: created)
             return
-        case .select, .hand, .pen, .eraser, .arrow:
+        case .select, .hand, .pen, .eraser, .fillBucket, .arrow:
             break
         }
 
@@ -2009,11 +2021,21 @@ public final class InfiniteCanvasView: NSView {
             }
             needsDisplay = true
 
-        case .drawingInk(var points, _):
+        case .drawingInk(var points, _, let quickSnapped, let isClosedShape):
+            if quickSnapped {
+                // Once snapped by QuickShape hold, keep clean shape intact until release
+                dragMode = .drawingInk(points: points, cursorWorld: worldPt, quickSnapped: true, isClosedShape: isClosedShape)
+                needsDisplay = true
+                return
+            }
+            let viewMove = hypot(viewPt.x - lastInkMoveViewPoint.x, viewPt.y - lastInkMoveViewPoint.y)
+            if viewMove > 5.0 {
+                lastInkMoveViewPoint = viewPt
+                scheduleQuickShapeHoldTimer()
+            }
             let p = Double(event.pressure > 0.01 ? event.pressure : 0.5)
             if let last = points.last {
                 if controller.preferences.lazyMouseEnabled {
-                    // ZBrush / Procreate-style Lazy Mouse stabilizer: ink nib trails cursor at fixed radius
                     let lazyWorldR = controller.preferences.lazyMouseRadius / max(controller.project.viewport.zoom, 0.25)
                     let dx = Double(worldPt.x) - last.x
                     let dy = Double(worldPt.y) - last.y
@@ -2024,13 +2046,13 @@ public final class InfiniteCanvasView: NSView {
                         let ny = last.y + (dy / dist) * step
                         points.append(InkPoint(x: nx, y: ny, pressure: p))
                     }
-                    dragMode = .drawingInk(points: points, cursorWorld: worldPt)
+                    dragMode = .drawingInk(points: points, cursorWorld: worldPt, quickSnapped: false, isClosedShape: false)
                     needsDisplay = true
                 } else {
                     let dist = hypot(Double(worldPt.x) - last.x, Double(worldPt.y) - last.y)
                     if dist >= 1.5 / max(controller.project.viewport.zoom, 0.25) {
                         points.append(InkPoint(x: Double(worldPt.x), y: Double(worldPt.y), pressure: p))
-                        dragMode = .drawingInk(points: points, cursorWorld: worldPt)
+                        dragMode = .drawingInk(points: points, cursorWorld: worldPt, quickSnapped: false, isClosedShape: false)
                         needsDisplay = true
                     }
                 }
@@ -2128,10 +2150,12 @@ public final class InfiniteCanvasView: NSView {
             }
             controller.activeTool = .select
 
-        case .drawingInk(let points, _):
+        case .drawingInk(let points, _, let quickSnapped, let isClosedShape):
+            quickShapeHoldWork?.cancel()
+            quickShapeHoldWork = nil
             if points.count >= 2 {
-                var isClosed = false
-                if points.count >= 6, let first = points.first, let last = points.last {
+                var isClosed = isClosedShape
+                if !isClosed && points.count >= 6, let first = points.first, let last = points.last {
                     let closeThreshold = 28.0 / max(controller.project.viewport.zoom, 0.25)
                     if hypot(last.x - first.x, last.y - first.y) <= closeThreshold {
                         isClosed = true
@@ -2141,10 +2165,12 @@ public final class InfiniteCanvasView: NSView {
                     points: points,
                     colorHex: controller.activeColorHex,
                     baseWidth: controller.activeStrokeWidth,
+                    brushKind: controller.activeBrushKind,
+                    strokeOpacity: controller.activeBrushOpacity,
                     isClosed: isClosed
                 )
                 controller.addStroke(stroke)
-                if isClosed {
+                if quickSnapped || isClosed {
                     controller.selectedStrokeIDs = [stroke.id]
                     controller.selectedItemIDs.removeAll()
                     controller.selectedConnectionIDs.removeAll()
@@ -2192,6 +2218,70 @@ public final class InfiniteCanvasView: NSView {
 
         dragMode = .none
         needsDisplay = true
+    }
+
+    // MARK: - Procreate QuickShape Hold & Fill Bucket Tool
+
+    private func scheduleQuickShapeHoldTimer() {
+        quickShapeHoldWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            Task { @MainActor in
+                self?.triggerQuickShapeOnActiveStroke()
+            }
+        }
+        quickShapeHoldWork = work
+        // Hold still ~0.85s at the end of a stroke to snap into a clean geometric shape
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.85, execute: work)
+    }
+
+    private func triggerQuickShapeOnActiveStroke() {
+        guard case .drawingInk(let points, let cursorWorld, let alreadySnapped, _) = dragMode,
+              !alreadySnapped, points.count >= 4 else {
+            return
+        }
+        guard let recognized = QuickShapeRecognizer.recognize(points: points) else { return }
+        dragMode = .drawingInk(
+            points: recognized.points,
+            cursorWorld: cursorWorld,
+            quickSnapped: true,
+            isClosedShape: recognized.isClosed
+        )
+        let label = L10n.shared.t("quickshape.\(recognized.kind.rawValue)")
+        controller.showTemporaryStatus("QuickShape: \(label)")
+        needsDisplay = true
+    }
+
+    private func handleFillBucketClick(atWorldPoint worldPt: CGPoint) {
+        // 1. Check any closed (or nearly closed) hand-drawn InkStroke whose interior or border contains the click
+        for stroke in controller.project.strokes.reversed() {
+            guard stroke.points.count >= 3 else { continue }
+            let path = CGMutablePath()
+            path.move(to: CGPoint(x: stroke.points[0].x, y: stroke.points[0].y))
+            for p in stroke.points.dropFirst() {
+                path.addLine(to: CGPoint(x: p.x, y: p.y))
+            }
+            path.closeSubpath()
+            if path.contains(worldPt, using: .evenOdd) {
+                controller.fillStrokeWithBucket(id: stroke.id)
+                return
+            }
+        }
+        if let stroke = strokeHit(atWorldPoint: worldPt) {
+            controller.fillStrokeWithBucket(id: stroke.id)
+            return
+        }
+
+        // 2. Check shapes / items / frames
+        if let hit = topItem(at: worldPt) {
+            controller.fillItemWithBucket(id: hit.id)
+            return
+        }
+
+        // 3. Check diagram arrows
+        if let conn = connectionHit(atWorldPoint: worldPt) {
+            controller.fillConnectionWithBucket(id: conn.id)
+            return
+        }
     }
 
     // MARK: - Rotation-Aware Proportional / Free Resize Math
@@ -3006,8 +3096,15 @@ public final class InfiniteCanvasView: NSView {
 
         // 7. Active Drag Previews + Lazy Mouse Guide + Eraser Ring
         switch dragMode {
-        case .drawingInk(let points, let cursorWorld):
-            let preview = InkStroke(points: points, colorHex: controller.activeColorHex, baseWidth: controller.activeStrokeWidth)
+        case .drawingInk(let points, let cursorWorld, _, let isClosedShape):
+            let preview = InkStroke(
+                points: points,
+                colorHex: controller.activeColorHex,
+                baseWidth: controller.activeStrokeWidth,
+                brushKind: controller.activeBrushKind,
+                strokeOpacity: controller.activeBrushOpacity,
+                isClosed: isClosedShape
+            )
             drawInkStroke(preview, viewport: vp, isSelected: false, cg: cg)
             if controller.preferences.lazyMouseEnabled, let nib = points.last {
                 let nibView = CanvasMath.worldToView(CGPoint(x: nib.x, y: nib.y), viewport: vp)
@@ -3614,7 +3711,8 @@ public final class InfiniteCanvasView: NSView {
     private func drawArrow(geom: ConnectionGeometry, conn: BoardConnection, viewport: CanvasViewport, isSelected: Bool, cg: CGContext) {
         let zoom = CGFloat(viewport.zoom)
         let color = AxolotlPalette.nsColor(fromHex: conn.colorHex)
-        let strokeCol = isSelected ? NSColor.white : color
+        // Always render in the arrow's true color even when selected so live Hue picking is immediately visible
+        let strokeCol = color
         let width = max(1.2, CGFloat(conn.lineWidth) * zoom)
 
         let va = CanvasMath.worldToView(geom.start, viewport: viewport)
@@ -3646,14 +3744,15 @@ public final class InfiniteCanvasView: NSView {
         cg.setLineJoin(.round)
 
         if isSelected {
-            cg.setStrokeColor(NSColor.controlAccentColor.withAlphaComponent(0.45).cgColor)
-            cg.setLineWidth(width + 6.0)
+            // Subtle outer selection aura behind the true-color stroke
+            cg.setStrokeColor(NSColor.white.withAlphaComponent(0.28).cgColor)
+            cg.setLineWidth(width + 7.0)
             tracePath()
             cg.strokePath()
         }
 
         cg.setStrokeColor(strokeCol.cgColor)
-        cg.setLineWidth(isSelected ? width + 1.1 : width)
+        cg.setLineWidth(width)
         let dashGap = max(3.0, CGFloat(conn.dashSpacing)) * zoom
         let dashOn = max(4.0, dashGap * 1.15)
         if conn.style == .dashed {
@@ -3849,8 +3948,9 @@ public final class InfiniteCanvasView: NSView {
 
     private func drawInkStroke(_ stroke: InkStroke, viewport: CanvasViewport, isSelected: Bool, cg: CGContext) {
         guard stroke.points.count >= 2 else { return }
-        let color = AxolotlPalette.nsColor(fromHex: stroke.colorHex)
+        let baseColor = AxolotlPalette.nsColor(fromHex: stroke.colorHex)
         let zoom = CGFloat(viewport.zoom)
+        let alpha = CGFloat(stroke.strokeOpacity)
 
         cg.saveGState()
         cg.setLineCap(.round)
@@ -3870,14 +3970,14 @@ public final class InfiniteCanvasView: NSView {
         }
 
         if isSelected {
-            cg.setStrokeColor(NSColor.white.withAlphaComponent(0.45).cgColor)
+            // Subtle outer halo that never obscures the stroke's live color
+            cg.setStrokeColor(NSColor.white.withAlphaComponent(0.24).cgColor)
             for i in 1..<stroke.points.count {
                 let p0 = stroke.points[i - 1]
                 let p1 = stroke.points[i]
                 let v0 = CanvasMath.worldToView(CGPoint(x: p0.x, y: p0.y), viewport: viewport)
                 let v1 = CanvasMath.worldToView(CGPoint(x: p1.x, y: p1.y), viewport: viewport)
-                let avgPressure = (p0.pressure + p1.pressure) / 2.0
-                let w = max(1.0, CGFloat(stroke.baseWidth) * zoom * CGFloat(0.35 + avgPressure * 1.15)) + 5.0
+                let w = max(1.0, CGFloat(stroke.baseWidth) * zoom) + 6.0
                 cg.setLineWidth(w)
                 cg.move(to: v0)
                 cg.addLine(to: v1)
@@ -3885,18 +3985,99 @@ public final class InfiniteCanvasView: NSView {
             }
         }
 
-        cg.setStrokeColor(color.cgColor)
-        for i in 1..<stroke.points.count {
-            let p0 = stroke.points[i - 1]
-            let p1 = stroke.points[i]
-            let v0 = CanvasMath.worldToView(CGPoint(x: p0.x, y: p0.y), viewport: viewport)
-            let v1 = CanvasMath.worldToView(CGPoint(x: p1.x, y: p1.y), viewport: viewport)
-            let avgPressure = (p0.pressure + p1.pressure) / 2.0
-            let w = max(1.0, CGFloat(stroke.baseWidth) * zoom * CGFloat(0.35 + avgPressure * 1.15))
-            cg.setLineWidth(w)
+        switch stroke.brushKind {
+        case .monoline:
+            cg.setStrokeColor(baseColor.withAlphaComponent(alpha).cgColor)
+            for i in 1..<stroke.points.count {
+                let p0 = stroke.points[i - 1]
+                let p1 = stroke.points[i]
+                let v0 = CanvasMath.worldToView(CGPoint(x: p0.x, y: p0.y), viewport: viewport)
+                let v1 = CanvasMath.worldToView(CGPoint(x: p1.x, y: p1.y), viewport: viewport)
+                let avgP = (p0.pressure + p1.pressure) / 2.0
+                let w = max(1.0, CGFloat(stroke.baseWidth) * zoom * CGFloat(0.65 + avgP * 0.65))
+                cg.setLineWidth(w)
+                cg.move(to: v0)
+                cg.addLine(to: v1)
+                cg.strokePath()
+            }
+
+        case .pencil:
+            // Textured graphite sketching brush: fine deterministic multi-strand grain
+            let seed = seedHash(stroke.id)
+            for strand in 0..<3 {
+                let strandAlpha = alpha * (strand == 0 ? 0.65 : 0.28)
+                cg.setStrokeColor(baseColor.withAlphaComponent(strandAlpha).cgColor)
+                let spread = CGFloat(strand) * max(0.7, CGFloat(stroke.baseWidth) * zoom * 0.22)
+                for i in 1..<stroke.points.count {
+                    let p0 = stroke.points[i - 1]
+                    let p1 = stroke.points[i]
+                    let jx0 = deterministicJitter(seed &+ UInt64(strand * 31), index: i * 2, amplitude: spread)
+                    let jy0 = deterministicJitter(seed &+ UInt64(strand * 31), index: i * 2 + 1, amplitude: spread)
+                    let v0 = CanvasMath.worldToView(CGPoint(x: p0.x, y: p0.y), viewport: viewport)
+                    let v1 = CanvasMath.worldToView(CGPoint(x: p1.x, y: p1.y), viewport: viewport)
+                    let avgP = (p0.pressure + p1.pressure) / 2.0
+                    let w = max(0.8, CGFloat(stroke.baseWidth) * zoom * CGFloat(0.35 + avgP * 0.55) * (strand == 0 ? 0.8 : 0.45))
+                    cg.setLineWidth(w)
+                    cg.move(to: CGPoint(x: v0.x + jx0, y: v0.y + jy0))
+                    cg.addLine(to: CGPoint(x: v1.x + jx0, y: v1.y + jy0))
+                    cg.strokePath()
+                }
+            }
+
+        case .marker:
+            // Smooth translucent Copic-style coloring marker rendered in a single transparency layer
+            cg.setAlpha(alpha * 0.65)
+            cg.beginTransparencyLayer(auxiliaryInfo: nil)
+            cg.setStrokeColor(baseColor.cgColor)
+            cg.setLineCap(.square)
+            cg.setLineJoin(.round)
+            cg.setLineWidth(max(3.0, CGFloat(stroke.baseWidth) * zoom * 1.45))
+            let v0 = CanvasMath.worldToView(CGPoint(x: stroke.points[0].x, y: stroke.points[0].y), viewport: viewport)
             cg.move(to: v0)
-            cg.addLine(to: v1)
+            for p in stroke.points.dropFirst() {
+                cg.addLine(to: CanvasMath.worldToView(CGPoint(x: p.x, y: p.y), viewport: viewport))
+            }
             cg.strokePath()
+            cg.endTransparencyLayer()
+
+        case .ink:
+            // Expressive calligraphy ink brush with strong pressure and natural start/end taper
+            cg.setStrokeColor(baseColor.withAlphaComponent(alpha).cgColor)
+            let total = stroke.points.count - 1
+            for i in 1..<stroke.points.count {
+                let p0 = stroke.points[i - 1]
+                let p1 = stroke.points[i]
+                let v0 = CanvasMath.worldToView(CGPoint(x: p0.x, y: p0.y), viewport: viewport)
+                let v1 = CanvasMath.worldToView(CGPoint(x: p1.x, y: p1.y), viewport: viewport)
+                let avgP = (p0.pressure + p1.pressure) / 2.0
+                let t = Double(i) / Double(max(total, 1))
+                let taper = min(1.0, min(t * 6.0, (1.0 - t) * 6.0) + 0.25)
+                let w = max(1.0, CGFloat(stroke.baseWidth) * zoom * CGFloat((0.25 + avgP * 1.35) * taper))
+                cg.setLineWidth(w)
+                cg.move(to: v0)
+                cg.addLine(to: v1)
+                cg.strokePath()
+            }
+
+        case .airbrush:
+            // Soft layered airbrush halo for smooth shading and coloring
+            let passes: [(scale: CGFloat, a: CGFloat)] = [
+                (2.2, alpha * 0.10),
+                (1.5, alpha * 0.16),
+                (0.9, alpha * 0.26)
+            ]
+            for pass in passes {
+                cg.beginTransparencyLayer(auxiliaryInfo: nil)
+                cg.setStrokeColor(baseColor.withAlphaComponent(pass.a).cgColor)
+                cg.setLineWidth(max(3.0, CGFloat(stroke.baseWidth) * zoom * pass.scale))
+                let v0 = CanvasMath.worldToView(CGPoint(x: stroke.points[0].x, y: stroke.points[0].y), viewport: viewport)
+                cg.move(to: v0)
+                for p in stroke.points.dropFirst() {
+                    cg.addLine(to: CanvasMath.worldToView(CGPoint(x: p.x, y: p.y), viewport: viewport))
+                }
+                cg.strokePath()
+                cg.endTransparencyLayer()
+            }
         }
         cg.restoreGState()
     }

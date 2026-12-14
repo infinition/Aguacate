@@ -1325,8 +1325,8 @@ public struct SelectionInspectorHUD: View {
     public var body: some View {
         if controller.shouldShowContextualBar {
             HStack(spacing: 9) {
-                // MODE A: Drawing Mode (Pen or Eraser): always shows Pen/Eraser switch, Color, Size, Lazy Mouse + radius
-                if controller.activeTool == .pen || controller.activeTool == .eraser {
+                // MODE A: Drawing / Coloring Mode (Brush, Eraser, or Fill Bucket)
+                if controller.activeTool == .pen || controller.activeTool == .eraser || controller.activeTool == .fillBucket {
                     drawingToolBarContent
                 }
                 // MODE B: Arrow Mode (when drawing arrows with no item selected, or when an arrow is selected)
@@ -1349,10 +1349,10 @@ public struct SelectionInspectorHUD: View {
 
     @ViewBuilder
     private var drawingToolBarContent: some View {
-        // Pen vs Eraser toggle
+        // Brush vs Eraser vs Fill Bucket toggle
         HStack(spacing: 3) {
             Button { controller.activeTool = .pen } label: {
-                Image(systemName: "pencil.tip")
+                Image(systemName: "paintbrush.pointed")
                     .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(controller.activeTool == .pen ? Color.white : Color.primary)
                     .frame(width: 24, height: 22)
@@ -1372,11 +1372,33 @@ public struct SelectionInspectorHUD: View {
             }
             .buttonStyle(.plain)
             .help(l10n.t("tool.eraser"))
+
+            Button { controller.activeTool = .fillBucket } label: {
+                Image(systemName: "drop.fill")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(controller.activeTool == .fillBucket ? Color.white : Color.primary)
+                    .frame(width: 24, height: 22)
+                    .background(controller.activeTool == .fillBucket ? Color.pink.opacity(0.35) : Color.clear, in: RoundedRectangle(cornerRadius: 6))
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(l10n.t("tool.fill_bucket"))
         }
 
         Divider().frame(height: 16).opacity(0.3)
 
         if controller.activeTool == .pen {
+            // 5 Artistic Brush Presets (Doodle / Pencil / Marker / Ink / Airbrush)
+            HStack(spacing: 2) {
+                brushBtn(.monoline, icon: "pencil.tip", tip: l10n.t("brush.monoline"))
+                brushBtn(.pencil, icon: "pencil", tip: l10n.t("brush.pencil"))
+                brushBtn(.marker, icon: "highlighter", tip: l10n.t("brush.marker"))
+                brushBtn(.ink, icon: "paintbrush.pointed.fill", tip: l10n.t("brush.ink"))
+                brushBtn(.airbrush, icon: "aqi.medium", tip: l10n.t("brush.airbrush"))
+            }
+
+            Divider().frame(height: 16).opacity(0.3)
+
             // Color swatch opening Modern Hue Picker
             Button { showQuickColorPopover.toggle() } label: {
                 Circle()
@@ -1396,23 +1418,42 @@ public struct SelectionInspectorHUD: View {
                 .frame(width: 236)
             }
 
-            // Stroke thickness slider
-            HStack(spacing: 5) {
+            // Brush size slider
+            HStack(spacing: 4) {
                 Image(systemName: "lineweight")
-                    .font(.system(size: 10.5))
+                    .font(.system(size: 10))
                     .foregroundStyle(.secondary)
                 Slider(
                     value: Binding(
                         get: { controller.activeStrokeWidth },
                         set: { controller.activeStrokeWidth = $0 }
                     ),
-                    in: 1...20
+                    in: 1...40
                 )
-                .frame(width: 76)
+                .frame(width: 64)
                 Text("\(Int(round(controller.activeStrokeWidth)))pt")
-                    .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                    .font(.system(size: 9.5, weight: .semibold).monospacedDigit())
+                    .frame(minWidth: 26)
+            }
+
+            // Brush opacity slider
+            HStack(spacing: 3) {
+                Image(systemName: "circle.lefthalf.filled")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+                Slider(
+                    value: Binding(
+                        get: { controller.activeBrushOpacity },
+                        set: { controller.activeBrushOpacity = $0 }
+                    ),
+                    in: 0.1...1.0
+                )
+                .frame(width: 48)
+                Text("\(Int(round(controller.activeBrushOpacity * 100)))%")
+                    .font(.system(size: 9.5, weight: .semibold).monospacedDigit())
                     .frame(minWidth: 28)
             }
+            .help(l10n.t("brush.opacity"))
 
             Divider().frame(height: 16).opacity(0.3)
 
@@ -1444,12 +1485,54 @@ public struct SelectionInspectorHUD: View {
                         ),
                         in: 8...90
                     )
-                    .frame(width: 68)
+                    .frame(width: 58)
                     Text("\(Int(round(controller.preferences.lazyMouseRadius)))")
                         .font(.system(size: 9.5, weight: .semibold).monospacedDigit())
                         .foregroundStyle(.secondary)
-                        .frame(minWidth: 20)
+                        .frame(minWidth: 18)
                 }
+            }
+        } else if controller.activeTool == .fillBucket {
+            // Fill Bucket color + opacity controls
+            Button { showQuickColorPopover.toggle() } label: {
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(Color(nsColor: AxolotlPalette.nsColor(fromHex: controller.activeColorHex)))
+                        .frame(width: 15, height: 15)
+                        .overlay(Circle().strokeBorder(Color.white.opacity(0.75), lineWidth: 1.3))
+                    Text(l10n.t("tool.fill_bucket_short"))
+                        .font(.system(size: 10.5, weight: .medium))
+                }
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+                .background(Color.primary.opacity(0.07), in: Capsule())
+                .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .popover(isPresented: $showQuickColorPopover, arrowEdge: .top) {
+                ModernHueColorPicker(hex: Binding(
+                    get: { controller.activeColorHex },
+                    set: { controller.activeColorHex = $0 }
+                ))
+                .padding(12)
+                .frame(width: 236)
+            }
+
+            HStack(spacing: 4) {
+                Text(l10n.t("ctx.opacity"))
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+                Slider(
+                    value: Binding(
+                        get: { controller.activeBrushOpacity },
+                        set: { controller.activeBrushOpacity = $0 }
+                    ),
+                    in: 0.15...1.0
+                )
+                .frame(width: 72)
+                Text("\(Int(round(controller.activeBrushOpacity * 100)))%")
+                    .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                    .frame(minWidth: 30)
             }
         } else {
             // Eraser radius slider
@@ -1470,6 +1553,22 @@ public struct SelectionInspectorHUD: View {
                     .frame(minWidth: 30)
             }
         }
+    }
+
+    private func brushBtn(_ brush: InkBrushKind, icon: String, tip: String) -> some View {
+        let active = controller.activeBrushKind == brush
+        return Button {
+            controller.selectBrushPreset(brush)
+        } label: {
+            Image(systemName: icon)
+                .font(.system(size: 10.5, weight: active ? .semibold : .regular))
+                .foregroundStyle(active ? Color.pink : Color.primary)
+                .frame(width: 22, height: 21)
+                .background(active ? Color.pink.opacity(0.2) : Color.clear, in: RoundedRectangle(cornerRadius: 5))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(tip)
     }
 
     @ViewBuilder
@@ -2907,9 +3006,10 @@ public struct BottomToolDockHUD: View {
             toolButton(.hand, icon: "hand.raised", tip: l10n.t("tool.hand"))
             Divider().frame(height: 18).opacity(0.3).padding(.horizontal, 2)
 
-            // Pen & Eraser tools (options remain permanently visible in the bar above the dock)
-            toolButton(.pen, icon: "pencil.tip", tip: l10n.t("tool.pen"))
+            // Pen, Eraser & Fill Bucket tools (options remain permanently visible in the bar above the dock)
+            toolButton(.pen, icon: "paintbrush.pointed", tip: l10n.t("tool.pen"))
             toolButton(.eraser, icon: "eraser", tip: l10n.t("tool.eraser"))
+            toolButton(.fillBucket, icon: "drop.fill", tip: l10n.t("tool.fill_bucket"))
 
             // Arrow tool with line style & bidirectional dropdown
             Button {

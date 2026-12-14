@@ -6,6 +6,7 @@ public enum CanvasTool: String, CaseIterable, Sendable {
     case hand
     case pen
     case eraser
+    case fillBucket
     case arrow
     case frame
     case shape
@@ -13,6 +14,14 @@ public enum CanvasTool: String, CaseIterable, Sendable {
     case markdown
     case code
     case webLink
+}
+
+public enum InkBrushKind: String, Codable, CaseIterable, Sendable {
+    case monoline
+    case pencil
+    case marker
+    case ink
+    case airbrush
 }
 
 public enum TextAlignmentMode: String, Codable, CaseIterable, Sendable {
@@ -472,6 +481,8 @@ public struct InkStroke: Codable, Identifiable, Equatable, Sendable {
     public var points: [InkPoint]
     public var colorHex: String
     public var baseWidth: Double
+    public var brushKind: InkBrushKind
+    public var strokeOpacity: Double
     public var isClosed: Bool
     public var fillColorHex: String?
     public var fillOpacity: Double
@@ -481,6 +492,8 @@ public struct InkStroke: Codable, Identifiable, Equatable, Sendable {
         points: [InkPoint],
         colorHex: String = "#F48FB1",
         baseWidth: Double = 3.5,
+        brushKind: InkBrushKind = .monoline,
+        strokeOpacity: Double = 1.0,
         isClosed: Bool = false,
         fillColorHex: String? = nil,
         fillOpacity: Double = 0.0
@@ -488,14 +501,16 @@ public struct InkStroke: Codable, Identifiable, Equatable, Sendable {
         self.id = id
         self.points = points
         self.colorHex = colorHex
-        self.baseWidth = max(1.0, min(baseWidth, 24.0))
+        self.baseWidth = max(1.0, min(baseWidth, 40.0))
+        self.brushKind = brushKind
+        self.strokeOpacity = min(max(strokeOpacity, 0.08), 1.0)
         self.isClosed = isClosed
         self.fillColorHex = fillColorHex
         self.fillOpacity = min(max(fillOpacity, 0.0), 1.0)
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, points, colorHex, baseWidth, isClosed, fillColorHex, fillOpacity
+        case id, points, colorHex, baseWidth, brushKind, strokeOpacity, isClosed, fillColorHex, fillOpacity
     }
 
     public init(from decoder: Decoder) throws {
@@ -503,7 +518,9 @@ public struct InkStroke: Codable, Identifiable, Equatable, Sendable {
         id = try c.decode(String.self, forKey: .id)
         points = try c.decode([InkPoint].self, forKey: .points)
         colorHex = try c.decodeIfPresent(String.self, forKey: .colorHex) ?? "#F48FB1"
-        baseWidth = max(1.0, min(try c.decodeIfPresent(Double.self, forKey: .baseWidth) ?? 3.5, 24.0))
+        baseWidth = max(1.0, min(try c.decodeIfPresent(Double.self, forKey: .baseWidth) ?? 3.5, 40.0))
+        brushKind = try c.decodeIfPresent(InkBrushKind.self, forKey: .brushKind) ?? .monoline
+        strokeOpacity = min(max(try c.decodeIfPresent(Double.self, forKey: .strokeOpacity) ?? 1.0, 0.08), 1.0)
         isClosed = try c.decodeIfPresent(Bool.self, forKey: .isClosed) ?? false
         fillColorHex = try c.decodeIfPresent(String.self, forKey: .fillColorHex)
         fillOpacity = min(max(try c.decodeIfPresent(Double.self, forKey: .fillOpacity) ?? 0.0, 0.0), 1.0)

@@ -597,3 +597,206 @@ public enum BoardLayoutEngine {
         } ?? candidates[0]
     }
 }
+
+// MARK: - Procreate-Style QuickShape Geometry Recognizer
+
+public enum QuickShapeKind: String, Sendable {
+    case line
+    case circle
+    case ellipse
+    case triangle
+    case square
+    case rectangle
+    case polygon
+}
+
+public struct QuickShapeResult: Sendable {
+    public let kind: QuickShapeKind
+    public let points: [InkPoint]
+    public let isClosed: Bool
+}
+
+/// Converts a hand-drawn ink stroke into a crisp geometric Line, Circle, Ellipse, Triangle,
+/// Square, Rectangle, or Polygon when the user holds still at the end of a stroke (Procreate QuickShape).
+public enum QuickShapeRecognizer {
+    public static func recognize(points: [InkPoint]) -> QuickShapeResult? {
+        guard points.count >= 4 else { return nil }
+        let avgPressure = points.map(\.pressure).reduce(0, +) / Double(points.count)
+        let cgPts = points.map { CGPoint(x: $0.x, y: $0.y) }
+
+        var minX = cgPts[0].x, maxX = cgPts[0].x, minY = cgPts[0].y, maxY = cgPts[0].y
+        var totalPathLen: CGFloat = 0
+        for i in 0..<cgPts.count {
+            minX = min(minX, cgPts[i].x)
+            maxX = max(maxX, cgPts[i].x)
+            minY = min(minY, cgPts[i].y)
+            maxY = max(maxY, cgPts[i].y)
+            if i > 0 {
+                totalPathLen += hypot(cgPts[i].x - cgPts[i - 1].x, cgPts[i].y - cgPts[i - 1].y)
+            }
+        }
+        let bboxW = maxX - minX
+        let bboxH = maxY - minY
+        let diag = hypot(bboxW, bboxH)
+        guard diag >= 16, totalPathLen >= 20 else { return nil }
+
+        let first = cgPts.first!
+        let last = cgPts.last!
+        let endToEnd = hypot(last.x - first.x, last.y - first.y)
+
+        // 1. Open Straight Line check
+        if endToEnd > diag * 0.72 {
+            let maxDev = cgPts.map { pointToSegmentDistance($0, first, last) }.max() ?? 0
+            if maxDev <= max(10.0, endToEnd * 0.12) {
+                let clean = [
+                    InkPoint(x: Double(first.x), y: Double(first.y), pressure: avgPressure),
+                    InkPoint(x: Double(last.x), y: Double(last.y), pressure: avgPressure)
+                ]
+                return QuickShapeResult(kind: .line, points: clean, isClosed: false)
+            }
+        }
+
+        // 2. Closed Shape Recognition (Circle, Ellipse, Triangle, Square, Rectangle, Polygon)
+        let isNearlyClosed = endToEnd <= max(diag * 0.42, totalPathLen * 0.28)
+        guard isNearlyClosed, bboxW >= 12, bboxH >= 12 else { return nil }
+
+        let center = CGPoint(x: (minX + maxX) / 2.0, y: (minY + maxY) / 2.0)
+        let rx = max(bboxW / 2.0, 6.0)
+        let ry = max(bboxH / 2.0, 6.0)
+
+        // Measure ellipse fit error in normalized coordinates: (dx/rx)^2 + (dy/ry)^2 ≈ 1
+        var ellipseErrors: [Double] = []
+        ellipseErrors.reserveCapacity(cgPts.count)
+        for p in cgPts {
+            let nx = Double((p.x - center.x) / rx)
+            let ny = Double((p.y - center.y) / ry)
+            let radNorm = sqrt(nx * nx + ny * ny)
+            ellipseErrors.append(abs(radNorm - 1.0))
+        }
+        let meanEllipseErr = ellipseErrors.reduce(0, +) / Double(ellipseErrors.count)
+
+        // Simplify contour via Ramer-Douglas-Peucker to count clean corners
+        var closedLoop = cgPts
+        closedLoop.append(first)
+        let simplified = rdpSimplify(closedLoop, epsilon: max(8.0, diag * 0.065))
+        var vertices = Array(simplified.dropLast())
+        vertices = mergeCloseVertices(vertices, minDist: max(12.0, diag * 0.14))
+
+        // Circle / Ellipse wins when contour fits an ellipse very closely and isn't a sharp 3-4 corner polygon
+        let aspectRatio = min(rx, ry) / max(rx, ry)
+        if meanEllipseErr < 0.135 && (vertices.count >= 5 || meanEllipseErr < 0.095) {
+            let isCircle = aspectRatio >= 0.82
+            let finalRx = isCircle ? (rx + ry) / 2.0 : rx
+            let finalRy = isCircle ? (rx + ry) / 2.0 : ry
+            let steps = 56
+            var ring: [InkPoint] = []
+            ring.reserveCapacity(steps + 1)
+            for i in 0...steps {
+                let a = Double(i) / Double(steps) * .pi * 2.0
+                ring.append(InkPoint(
+                    x: Double(center.x) + cos(a) * Double(finalRx),
+                    y: Double(center.y) + sin(a) * Double(finalRy),
+                    pressure: avgPressure
+                ))
+            }
+            return QuickShapeResult(kind: isCircle ? .circle : .ellipse, points: ring, isClosed: true)
+        }
+
+        // Triangle (3 vertices)
+        if vertices.count == 3 {
+            var poly = vertices.map { InkPoint(x: Double($0.x), y: Double($0.y), pressure: avgPressure) }
+            poly.append(poly[0])
+            return QuickShapeResult(kind: .triangle, points: poly, isClosed: true)
+        }
+
+        // Square / Rectangle / Quad (4 vertices)
+        if vertices.count == 4 {
+            let isSquareLike = aspectRatio >= 0.84
+            let halfW = isSquareLike ? (bboxW + bboxH) / 4.0 : bboxW / 2.0
+            let halfH = isSquareLike ? (bboxW + bboxH) / 4.0 : bboxH / 2.0
+            // Check whether vertices align cleanly with an axis-aligned box
+            let boxCorners = [
+                CGPoint(x: center.x - halfW, y: center.y - halfH),
+                CGPoint(x: center.x + halfW, y: center.y - halfH),
+                CGPoint(x: center.x + halfW, y: center.y + halfH),
+                CGPoint(x: center.x - halfW, y: center.y + halfH)
+            ]
+            let avgCornerOffset = vertices.map { v in
+                boxCorners.map { hypot(v.x - $0.x, v.y - $0.y) }.min() ?? diag
+            }.reduce(0, +) / 4.0
+
+            let finalCorners: [CGPoint] = (avgCornerOffset <= diag * 0.18) ? boxCorners : vertices
+            var poly = finalCorners.map { InkPoint(x: Double($0.x), y: Double($0.y), pressure: avgPressure) }
+            poly.append(poly[0])
+            return QuickShapeResult(kind: isSquareLike ? .square : .rectangle, points: poly, isClosed: true)
+        }
+
+        // 5-8 sided clean Polygon
+        if vertices.count >= 5 && vertices.count <= 8 {
+            var poly = vertices.map { InkPoint(x: Double($0.x), y: Double($0.y), pressure: avgPressure) }
+            poly.append(poly[0])
+            return QuickShapeResult(kind: .polygon, points: poly, isClosed: true)
+        }
+
+        // Fallback: snap to smooth ellipse if closed but complex
+        let steps = 56
+        var ring: [InkPoint] = []
+        ring.reserveCapacity(steps + 1)
+        for i in 0...steps {
+            let a = Double(i) / Double(steps) * .pi * 2.0
+            ring.append(InkPoint(
+                x: Double(center.x) + cos(a) * Double(rx),
+                y: Double(center.y) + sin(a) * Double(ry),
+                pressure: avgPressure
+            ))
+        }
+        return QuickShapeResult(kind: aspectRatio >= 0.82 ? .circle : .ellipse, points: ring, isClosed: true)
+    }
+
+    private static func pointToSegmentDistance(_ p: CGPoint, _ a: CGPoint, _ b: CGPoint) -> CGFloat {
+        let dx = b.x - a.x
+        let dy = b.y - a.y
+        let lenSq = dx * dx + dy * dy
+        guard lenSq > 0.001 else { return hypot(p.x - a.x, p.y - a.y) }
+        let t = max(0, min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / lenSq))
+        return hypot(p.x - (a.x + t * dx), p.y - (a.y + t * dy))
+    }
+
+    private static func rdpSimplify(_ pts: [CGPoint], epsilon: CGFloat) -> [CGPoint] {
+        guard pts.count > 2 else { return pts }
+        var maxDist: CGFloat = 0
+        var maxIndex = 0
+        let first = pts.first!
+        let last = pts.last!
+        for i in 1..<(pts.count - 1) {
+            let d = pointToSegmentDistance(pts[i], first, last)
+            if d > maxDist {
+                maxDist = d
+                maxIndex = i
+            }
+        }
+        if maxDist > epsilon {
+            let left = rdpSimplify(Array(pts[0...maxIndex]), epsilon: epsilon)
+            let right = rdpSimplify(Array(pts[maxIndex..<pts.count]), epsilon: epsilon)
+            return Array(left.dropLast()) + right
+        } else {
+            return [first, last]
+        }
+    }
+
+    private static func mergeCloseVertices(_ verts: [CGPoint], minDist: CGFloat) -> [CGPoint] {
+        guard verts.count >= 3 else { return verts }
+        var out: [CGPoint] = []
+        for v in verts {
+            if let prev = out.last, hypot(v.x - prev.x, v.y - prev.y) < minDist {
+                continue
+            }
+            out.append(v)
+        }
+        if out.count >= 3, let first = out.first, let last = out.last,
+           hypot(first.x - last.x, first.y - last.y) < minDist {
+            out.removeLast()
+        }
+        return out
+    }
+}
