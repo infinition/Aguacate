@@ -34,19 +34,28 @@ Built natively in Swift 6, AppKit, and CoreGraphics, it stays quiet when idle, p
 
 ### Features
 
-- **Native Full-Screen Space & PureRef Floating Mode**: toggle full-screen (`Ctrl+Cmd+F`) to turn Axolotl into a swipeable virtual desktop, or enable **Float** with 0% background opacity to keep references pinned transparently above your work.
-- **Per-project workspaces**: switch, create, and organize multiple projects, each with its own solid color, custom wallpaper image, or transparent backdrop, opacity slider (`0%` to `100%`), and adaptive grid (`Dots`, `Lines`, or `None`).
-- **Fluid 120 Hz infinite canvas**: trackpad two-finger pan, cursor-anchored pinch-to-zoom, middle-click / `Space + drag`, multi-select marquee, corner resize handles, full Undo/Redo (`Cmd+Z` / `Shift+Cmd+Z`), universal Drag & Drop, and full `Cmd+C` / `Cmd+V` (items, clipboard screenshots, URLs, files, and text).
-- **Rich media with hover playback (inspired by LiveFrame)**:
-  - Supports `PNG`, `JPG`, `HEIC`, `WebP`, `BMP`, `ICO`, `TIFF`, `SVG`, `GIF`, `MP4`, `MOV`, and automatically pairs `HEIC`/`JPG` + sibling `.MOV` files as **Live Photos**.
-  - Displays downsampled LOD thumbnails at rest (`0%` CPU) and attaches a single `AVPlayerLayer` or GIF frame stream strictly on hover.
-- **Web Links & One-Click Iframe Embeds**: paste any URL as a lightweight card and toggle it into a live interactive `WKWebView` right on the canvas (then switch back to a static card anytime to release WebKit memory).
-- **Diagrams, Notes, Code & Stylus**:
-  - Editable **Markdown** cards and monospace **Code** blocks with syntax tinting and 1-click Copy.
-  - Group **Frames**, **Shapes** (`roundedRect`, `rectangle`, `ellipse`, `diamond`, `pill`), and auto-routed **Arrows** connecting item borders.
-  - Pressure-sensitive freehand **Pen / Stylus** (`NSEvent.pressure`) and a discreet floating color & stroke palette.
-  - Extensible `model3D` item architecture prepared for future `SceneKit` / `USDZ` / Sketchfab 3D integration.
-- **Built-in MCP Server (`--mcp`)**: zero-dependency JSON-RPC 2.0 server over `stdio` with live sync to the open Axolotl window (`list_projects`, `create_project`, `get_board`, `add_item`, `update_item`, `delete_item`, `connect_items`, `clear_board`). Copy the ready-to-use JSON snippet straight from the top-right **MCP** button.
+- **Native Full-Screen Space & PureRef Floating Mode**: toggle full-screen (`Ctrl+Cmd+F`) to turn Axolotl into a swipeable virtual desktop, or enable **Float** (`Normal`, `Always on Top`, `Always on Bottom`), master window opacity (`Opt+Cmd+/-`), click-through (`Cmd+T`), window lock, and persistent window position, size, and full-screen state across launches.
+- **Per-project workspaces & configurable storage**: create, rename, switch, and delete projects stored locally, in iCloud Drive, or in any custom synced folder (e.g. Google Drive), each with its own solid color, custom wallpaper image, or transparent backdrop, opacity slider (`0%` to `100%`), and adaptive grid (`Dots`, `Lines`, or `None`).
+- **Fluid 120 Hz infinite canvas & Blender/PureRef transforms**:
+  - Trackpad two-finger pan, cursor-anchored pinch-to-zoom, middle-click / `Space + drag`, Procreate-style 2-finger Undo and 3-finger Redo taps, Reading/Zen mode (`Tab`), HUD auto-fade during navigation, and `Cmd+K` Command Palette.
+  - 8-point resize and rotation handles, Blender-style modal transforms (`R` Rotate, `S` Scale, `G` Grab with numeric input and `X`/`Y` axis lock), and PureRef right-click layouts (Align, Distribute, Pack Optimal `Cmd+P`, Grid/Row/Column/Name/Order, Normalize Width/Height/Area).
+  - Smart multi-drop grid placement and toggleable dynamic anti-overlap relayout.
+- **Rich media, non-destructive Crop & Asset Backpack**:
+  - Supports `PNG`, `JPG`, `HEIC`, `WebP`, `BMP`, `ICO`, `TIFF`, `SVG`, `GIF`, `MP4`, `MOV`, and automatically pairs `HEIC`/`JPG` + sibling `.MOV` files as **Live Photos**, playing strictly on hover (`0%` idle CPU).
+  - Non-destructive interactive **Crop** (`K`) with 8 handles and rule-of-thirds overlay, horizontal/vertical flip (`Shift+H` / `Shift+V`), per-item or full-canvas grayscale (`Opt+Cmd+G`), native eyedropper (`I`), and slideshow focus (`Left`/`Right`).
+  - **Asset Backpack** (`Cmd+Shift+B`): receive shared images, files, or URLs from Safari/Finder via macOS Services or `axolotl://` URLs into a staging pool ready to drag onto the canvas.
+- **Web Links & One-Click Iframe Embeds**: paste any URL as a lightweight card and toggle it into a live interactive `WKWebView` with zoom-locked `pageZoom`, then switch back to a static card anytime to release WebKit memory.
+- **Artistic Drawing, QuickShape, Polygons & Diagrams**:
+  - 5 pressure-sensitive artistic brushes (`Monoline`, `Pencil`, `Marker`, `Ink`, `Airbrush`) with opacity, **Lazy Mouse** stabilizer, stroke-splitting **Eraser** (`E`), and **Paint Bucket** (`B`) fill tool.
+  - **Procreate-style QuickShape**: hold still at the end of a stroke to snap into a clean Line, Circle, Ellipse, Triangle, Square, Rectangle, or Polygon.
+  - **Polygon vertex editing & deformation**: grab any vertex of a drawn polygon to deform it, drag edge midpoints to insert new vertices, or use 8-point resize and rotation handles on drawn circles and sketches.
+  - **Stylized organic strokes**: switch between `Clean`, `Sketch`, and `Rough` with a live **Effect Intensity** slider (`20%` to `300%`), solid/dashed borders with custom dash spacing, and independent fill, stroke, and text Hue color pickers.
+  - **Smart 8-point & vertex magnetic arrows**: curved Bezier, straight, or elbow connectors that snap dynamically to item borders, corners, and drawn polygon vertices, with customizable start/end heads, independent label color/size, and curved path-following labels.
+  - **Direct in-shape typing & unified card styling**: double-click or press `Enter` on any shape, polygon, or free text (`X`) to type directly inside it; Markdown, Code, Web, Frame, and Shape blocks share full border, fill, background image, dash, and sketch styling.
+- **Unified Layers, Groups & Local Plugins**:
+  - Unified Z-order across photos, cards, shapes, drawn polygons, and arrows via the animated Depth Slider, `Cmd+[`/`Cmd+]`, right-click Order menu, and Layers panel (`Cmd+Shift+L`), plus dynamic grouping (`Cmd+G`) and frame click-through.
+  - Lightweight Excalidraw-style local plugin manifest system (`plugins/*/manifest.json`) accessible from the top-right Plugins menu, right-click menu, and Command Palette.
+- **Built-in MCP Server (`--mcp`)**: zero-dependency JSON-RPC 2.0 server over `stdio` with spreadsheet-style grid coordinates (`A1`, `C4`), live sync to the open Axolotl window, and one-click config copy from the top-right **MCP** button.
 - **Bilingual EN / FR**: complete externalized localization (`locales/en.json`, `locales/fr.json`) with unit-tested parity.
 
 ### MCP Integration
@@ -118,19 +127,28 @@ Axolotl offre un espace visuel infini et zoomable sur macOS utilisable au choix 
 
 ### Fonctionnalités
 
-- **Space Plein Écran natif et mode Flottant PureRef** : passez en plein écran (`Ctrl+Cmd+F`) pour disposer d'un bureau virtuel dédié par swipe 3 doigts, ou activez **Flottant** avec opacité à 0 % pour garder vos références par-dessus vos applications.
-- **Multi-projets personnalisables** : chaque projet dispose de son propre dossier local, de son fond (couleur unie, image de fond ou transparent), de son opacité (`0 %` à `100 %`) et de sa grille (`Points`, `Lignes` ou `Aucune`).
-- **Canvas infini fluide 120 Hz** : déplacement 2 doigts au trackpad, pinch-to-zoom centré sur le curseur, clic milieu ou `Espace + glisser`, sélection multiple, poignées de redimensionnement, Annuler/Rétablir (`Cmd+Z` / `Maj+Cmd+Z`), glisser-déposer universel et `Cmd+C`/`Cmd+V` complet (éléments, captures d'écran, URLs, fichiers, texte).
-- **Médias avec lecture au survol (inspiré de LiveFrame)** :
-  - Prise en charge `PNG`, `JPG`, `HEIC`, `WebP`, `BMP`, `ICO`, `TIFF`, `SVG`, `GIF`, `MP4`, `MOV`, et appairage automatique `HEIC`/`JPG` + `.MOV` en **Live Photos**.
-  - Vignettes adaptatives (LOD) au repos (`0 %` CPU) et lecture fluide (`AVPlayerLayer` / GIF) uniquement au survol.
-- **Liens Web et Iframe en un clic** : collez une URL en carte légère et basculez-la en `WKWebView` interactive directement sur le canvas (puis revenez en carte statique pour libérer la RAM WebKit).
-- **Diagrammes, Notes, Code et Stylet** :
-  - Cartes **Markdown** éditables et blocs de **Code** monospace avec coloration syntaxique légère et copie en un clic.
-  - **Cadres** de regroupement, **Formes** et **Flèches** connectées dynamiquement aux bords des blocs.
-  - **Stylo / Stylet sensible à la pression** (`NSEvent.pressure`) et palette discrète de couleurs et d'épaisseurs.
-  - Modèle `model3D` déjà prévu pour une future intégration de viewer 3D (`SceneKit` / `USDZ` / Sketchfab).
-- **Serveur MCP intégré (`--mcp`)** : serveur JSON-RPC 2.0 sur `stdio` sans dépendance externe, synchronisé en temps réel avec la fenêtre Axolotl ouverte (`list_projects`, `create_project`, `get_board`, `add_item`, `update_item`, `delete_item`, `connect_items`, `clear_board`).
+- **Space Plein Écran natif et mode Flottant PureRef** : passez en plein écran (`Ctrl+Cmd+F`) pour disposer d'un bureau virtuel dédié par swipe 3 doigts, ou activez le mode **Flottant** (`Normal`, `Toujours au-dessus`, `Toujours en dessous`), l'opacité globale de fenêtre (`Opt+Cmd+/-`), le mode Click-Through (`Cmd+T`), le verrouillage et la mémorisation complète de la position, taille et état plein écran entre les sessions.
+- **Multi-projets et stockage configurable** : créez, renommez, basculez et supprimez vos projets stockés en local, sur iCloud Drive ou dans tout dossier synchronisé (ex. Google Drive), chacun avec son fond (couleur unie, image ou transparent), son opacité (`0 %` à `100 %`) et sa grille (`Points`, `Lignes` ou `Aucune`).
+- **Canvas infini 120 Hz et transformations Blender / PureRef** :
+  - Déplacement 2 doigts, pinch-to-zoom centré sur le curseur, clic milieu ou `Espace + glisser`, tap 2 doigts Annuler / 3 doigts Rétablir façon Procreate, mode Lecture sans interface (`Tab`), fondu automatique des barres en navigation et palette de commandes (`Cmd+K`).
+  - Poignées de redimensionnement 8 points et rotation, transformations modales façon Blender (`R` Rotation, `S` Échelle, `G` Déplacement avec saisie numérique et axe `X`/`Y`), et rangement clic droit PureRef (Aligner, Distribuer, Empaqueter `Cmd+P`, Grille/Ligne/Colonne/Nom/Ordre, Normaliser).
+  - Placement automatique en grille lors d'un glisser-déposer multiple et réorganisation anti-chevauchement activable.
+- **Médias, rognage non destructif et Sac à dos d'assets** :
+  - Prise en charge `PNG`, `JPG`, `HEIC`, `WebP`, `BMP`, `ICO`, `TIFF`, `SVG`, `GIF`, `MP4`, `MOV` et appairage automatique en **Live Photos** avec lecture au survol uniquement (`0 %` CPU au repos).
+  - **Rognage interactif non destructif** (`K`) avec 8 poignées et règle des tiers, miroir H/V (`Maj+H` / `Maj+V`), niveaux de gris par élément ou sur tout le tableau (`Opt+Cmd+G`), pipette native (`I`) et diaporama (`Flèche Gauche`/`Droite`).
+  - **Sac à dos d'assets** (`Cmd+Maj+B`) : recevez des images, fichiers ou liens depuis Safari/Finder via les Services macOS ou `axolotl://` dans une réserve prête à glisser sur le tableau.
+- **Liens Web et Iframe en un clic** : collez une URL en carte légère et basculez-la en `WKWebView` interactive synchronisée au zoom (`pageZoom`), puis revenez en carte statique pour libérer la RAM WebKit.
+- **Dessin artistique, QuickShape, Polygones et Diagrammes** :
+  - 5 brosses sensibles à la pression (`Monoline`, `Crayon`, `Feutre`, `Encre`, `Aérographe`) avec opacité, stabilisateur **Lazy Mouse**, **Gomme** (`E`) avec découpe de tracés et **Pot de peinture** (`B`).
+  - **QuickShape au maintien (façon Procreate)** : maintenez immobile en fin de trait pour redresser automatiquement lignes, cercles, ellipses, triangles, carrés, rectangles et polygones.
+  - **Sommets de polygones éditables** : saisissez chaque sommet pour déformer un polygone, tirez le milieu d'une arête pour insérer un sommet, ou redimensionnez/pivotez librement les cercles et dessins.
+  - **Traits stylisés organiques** : styles `Net`, `Croquis` et `Brut` avec curseur **Intensité de l'effet** (`20 %` à `300 %`), pointillés à espacement réglable et sélecteur de couleur Hue indépendant pour fond, contour et texte.
+  - **Flèches magnétiques 8 points et sommets** : courbes de Bézier, droites ou coudées aimantées dynamiquement aux bords, coins et sommets de polygones, avec embouts personnalisables et libellés suivant la courbe.
+  - **Saisie directe dans les formes et style unifié** : double-cliquez ou appuyez sur `Entrée` sur une forme, un polygone ou un texte libre (`X`) pour écrire directement dedans ; les cartes Markdown, Code, Web, Cadres et Formes partagent tous les réglages de bordure, fond, image de fond, pointillés et croquis.
+- **Calques unifiés, Groupes et Plugins locaux** :
+  - Ordre de plan unifié pour photos, cartes, formes, polygones tracés et flèches via le curseur de plan animé, `Cmd+[`/`Cmd+]`, clic droit et panneau Calques (`Cmd+Maj+L`), plus groupement dynamique (`Cmd+G`) et clic à travers les cadres.
+  - Système léger de plugins locaux (`plugins/*/manifest.json`) accessible depuis la barre, le clic droit et la palette de commandes.
+- **Serveur MCP intégré (`--mcp`)** : serveur JSON-RPC 2.0 sur `stdio` avec coordonnées de grille (`A1`, `C4`) et synchronisation temps réel avec la fenêtre ouverte.
 - **Bilingue FR / EN** : traductions externalisées dans `locales/fr.json` et `locales/en.json` vérifiées par test unitaire.
 
 ### Installation (macOS 14+)
