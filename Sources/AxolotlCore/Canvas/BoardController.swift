@@ -27,6 +27,8 @@ public final class BoardController: ObservableObject {
     @Published public var isLayersPanelOpen: Bool = false
     @Published public var isBackpackOpen: Bool = false
     @Published public var isCommandPaletteOpen: Bool = false
+    @Published public var editingTargetItemID: String?
+    @Published public var editingTargetConnectionID: String?
     @Published public var isClickThrough: Bool = false
     @Published public var isNavigatingCanvas: Bool = false
     @Published public private(set) var plugins: [LoadedAxolotlPlugin] = []
@@ -483,8 +485,49 @@ public final class BoardController: ObservableObject {
             isLayersPanelOpen = false
             isBackpackOpen = false
             isCommandPaletteOpen = false
+            editingTargetItemID = nil
+            editingTargetConnectionID = nil
         }
         onHUDVisibilityChanged?()
+    }
+
+    public var isQuickEditorOpen: Bool {
+        editingTargetItemID != nil || editingTargetConnectionID != nil
+    }
+
+    public func openQuickEditor(itemID: String) {
+        editingTargetConnectionID = nil
+        editingTargetItemID = itemID
+        selectedItemIDs = [itemID]
+        selectedConnectionIDs.removeAll()
+        selectedStrokeIDs.removeAll()
+        onHUDVisibilityChanged?()
+        onCanvasNeedsRedraw?()
+    }
+
+    public func openQuickEditor(connectionID: String) {
+        editingTargetItemID = nil
+        editingTargetConnectionID = connectionID
+        selectedConnectionIDs = [connectionID]
+        selectedItemIDs.removeAll()
+        selectedStrokeIDs.removeAll()
+        onHUDVisibilityChanged?()
+        onCanvasNeedsRedraw?()
+    }
+
+    public func closeQuickEditor() {
+        guard isQuickEditorOpen else { return }
+        editingTargetItemID = nil
+        editingTargetConnectionID = nil
+        onHUDVisibilityChanged?()
+    }
+
+    public func updateConnection(id: String, recordUndo: Bool = false, _ mutate: (inout BoardConnection) -> Void) {
+        guard let idx = project.connections.firstIndex(where: { $0.id == id }) else { return }
+        if recordUndo { pushUndoSnapshot() }
+        mutate(&project.connections[idx])
+        scheduleSave()
+        onCanvasNeedsRedraw?()
     }
 
     public func signalCanvasNavigation() {

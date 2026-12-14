@@ -19,6 +19,7 @@ public final class AxolotlWindowController: NSWindowController, NSWindowDelegate
     private let layersPanelHUD: NSHostingView<LayersPanelHUD>
     private let backpackPanelHUD: NSHostingView<BackpackPanelHUD>
     private let commandPaletteHUD: NSHostingView<CommandPaletteHUD>
+    private let quickEditorHUD: NSHostingView<QuickEditorHUD>
     private var selectionCancellable: AnyCancellable?
 
     public init(boardController: BoardController) {
@@ -32,6 +33,7 @@ public final class AxolotlWindowController: NSWindowController, NSWindowDelegate
         self.layersPanelHUD = NSHostingView(rootView: LayersPanelHUD(controller: boardController))
         self.backpackPanelHUD = NSHostingView(rootView: BackpackPanelHUD(controller: boardController))
         self.commandPaletteHUD = NSHostingView(rootView: CommandPaletteHUD(controller: boardController))
+        self.quickEditorHUD = NSHostingView(rootView: QuickEditorHUD(controller: boardController))
 
         let canvas = self.canvasView
         self.bottomZoomHUD = NSHostingView(
@@ -78,7 +80,7 @@ public final class AxolotlWindowController: NSWindowController, NSWindowDelegate
         canvasView.autoresizingMask = [.width, .height]
         container.addSubview(canvasView)
 
-        for hudView in [topLeftHUD, topRightHUD, bottomDockHUD, selectionInspectorHUD, bottomZoomHUD, layersPanelHUD, backpackPanelHUD, commandPaletteHUD] as [NSView] {
+        for hudView in [topLeftHUD, topRightHUD, bottomDockHUD, selectionInspectorHUD, bottomZoomHUD, layersPanelHUD, backpackPanelHUD, commandPaletteHUD, quickEditorHUD] as [NSView] {
             hudView.translatesAutoresizingMaskIntoConstraints = false
             hudView.wantsLayer = true
             hudView.layer?.backgroundColor = NSColor.clear.cgColor
@@ -88,6 +90,7 @@ public final class AxolotlWindowController: NSWindowController, NSWindowDelegate
         backpackPanelHUD.isHidden = true
         commandPaletteHUD.isHidden = true
         selectionInspectorHUD.isHidden = true
+        quickEditorHUD.isHidden = true
 
         win.contentView = container
 
@@ -110,6 +113,9 @@ public final class AxolotlWindowController: NSWindowController, NSWindowDelegate
 
             commandPaletteHUD.centerXAnchor.constraint(equalTo: container.centerXAnchor),
             commandPaletteHUD.topAnchor.constraint(equalTo: topAnchor, constant: 60),
+
+            quickEditorHUD.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -14),
+            quickEditorHUD.topAnchor.constraint(equalTo: topRightHUD.bottomAnchor, constant: 10),
 
             bottomDockHUD.centerXAnchor.constraint(equalTo: container.centerXAnchor),
             bottomDockHUD.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -14),
@@ -183,16 +189,18 @@ public final class AxolotlWindowController: NSWindowController, NSWindowDelegate
     public func applyHUDVisibility() {
         let reading = boardController.isReadingMode
         let navFading = boardController.isNavigatingCanvas
-        let showInspector = !reading && boardController.hasSelection
+        let showInspector = !reading && boardController.hasSelection && !boardController.isQuickEditorOpen
+        let showQuickEditor = !reading && boardController.isQuickEditorOpen
         let targetAlpha: CGFloat = reading ? 0.0 : (navFading ? 0.14 : 1.0)
         let primaryHUDs: [NSView] = [topLeftHUD, topRightHUD, bottomDockHUD, bottomZoomHUD]
 
         if !reading {
             for v in primaryHUDs { v.isHidden = false }
             layersPanelHUD.isHidden = !boardController.isLayersPanelOpen
-            backpackPanelHUD.isHidden = !boardController.isBackpackOpen
+            backpackPanelHUD.isHidden = !boardController.isBackpackOpen || showQuickEditor
             commandPaletteHUD.isHidden = !boardController.isCommandPaletteOpen
             if showInspector { selectionInspectorHUD.isHidden = false }
+            if showQuickEditor { quickEditorHUD.isHidden = false }
         }
 
         NSAnimationContext.runAnimationGroup({ ctx in
@@ -201,9 +209,10 @@ public final class AxolotlWindowController: NSWindowController, NSWindowDelegate
                 v.animator().alphaValue = targetAlpha
             }
             layersPanelHUD.animator().alphaValue = (reading || !boardController.isLayersPanelOpen) ? 0.0 : targetAlpha
-            backpackPanelHUD.animator().alphaValue = (reading || !boardController.isBackpackOpen) ? 0.0 : targetAlpha
+            backpackPanelHUD.animator().alphaValue = (reading || !boardController.isBackpackOpen || showQuickEditor) ? 0.0 : targetAlpha
             commandPaletteHUD.animator().alphaValue = (reading || !boardController.isCommandPaletteOpen) ? 0.0 : 1.0
             selectionInspectorHUD.animator().alphaValue = showInspector ? targetAlpha : 0.0
+            quickEditorHUD.animator().alphaValue = showQuickEditor ? 1.0 : 0.0
         }, completionHandler: { [weak self] in
             Task { @MainActor in
                 guard let self else { return }
@@ -213,11 +222,13 @@ public final class AxolotlWindowController: NSWindowController, NSWindowDelegate
                     self.backpackPanelHUD.isHidden = true
                     self.commandPaletteHUD.isHidden = true
                     self.selectionInspectorHUD.isHidden = true
+                    self.quickEditorHUD.isHidden = true
                 } else {
                     self.layersPanelHUD.isHidden = !self.boardController.isLayersPanelOpen
-                    self.backpackPanelHUD.isHidden = !self.boardController.isBackpackOpen
+                    self.backpackPanelHUD.isHidden = !self.boardController.isBackpackOpen || self.boardController.isQuickEditorOpen
                     self.commandPaletteHUD.isHidden = !self.boardController.isCommandPaletteOpen
-                    self.selectionInspectorHUD.isHidden = !self.boardController.hasSelection
+                    self.selectionInspectorHUD.isHidden = !self.boardController.hasSelection || self.boardController.isQuickEditorOpen
+                    self.quickEditorHUD.isHidden = !self.boardController.isQuickEditorOpen
                 }
             }
         })

@@ -508,6 +508,10 @@ public final class InfiniteCanvasView: NSView {
         }
 
         if event.keyCode == 53 {
+            if controller.isQuickEditorOpen {
+                controller.closeQuickEditor()
+                return
+            }
             if controller.isReadingMode {
                 controller.setReadingMode(false)
                 return
@@ -1512,6 +1516,9 @@ public final class InfiniteCanvasView: NSView {
             return
         }
 
+        if controller.isQuickEditorOpen {
+            controller.closeQuickEditor()
+        }
         if inlineEditorContainer != nil {
             commitInlineEditor()
         }
@@ -1668,10 +1675,8 @@ public final class InfiniteCanvasView: NSView {
             }
 
             if event.clickCount == 2 {
-                if hit.kind == .plainText || hit.kind == .markdown || hit.kind == .code || hit.kind == .shape || hit.kind == .frame || hit.kind == .webLink {
-                    beginInlineEditing(item: hit)
-                    return
-                }
+                controller.openQuickEditor(itemID: hit.id)
+                return
             }
 
             let groupSet = event.modifierFlags.contains(.option) ? Set([hit.id]) : controller.expandedGroupIDs(for: hit.id)
@@ -1695,6 +1700,10 @@ public final class InfiniteCanvasView: NSView {
 
         // PRIORITY 3: Hit-test diagram arrows
         if let conn = connectionHit(atWorldPoint: worldPt) {
+            if event.clickCount == 2 {
+                controller.openQuickEditor(connectionID: conn.id)
+                return
+            }
             if event.modifierFlags.contains(.shift) {
                 if controller.selectedConnectionIDs.contains(conn.id) {
                     controller.selectedConnectionIDs.remove(conn.id)
@@ -2222,6 +2231,10 @@ public final class InfiniteCanvasView: NSView {
     // MARK: - Inline Editor Overlay
 
     private func beginInlineEditing(item: BoardItem) {
+        controller.openQuickEditor(itemID: item.id)
+    }
+
+    private func _unusedLegacyInlineEditor(_ item: BoardItem) {
         commitInlineEditor()
         editingItemID = item.id
 

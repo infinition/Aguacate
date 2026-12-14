@@ -235,5 +235,12 @@
   "sketch.rough": "Rough",
 
   "gesture.undo_tap": "Undo (2-finger tap)",
-  "gesture.redo_tap": "Redo (3-finger tap)"
+  "gesture.redo_tap": "Redo (3-finger tap)",
+
+  "qedit.tab_content": "Content",
+  "qedit.tab_style": "Style & Color",
+  "qedit.stroke_short": "Stroke",
+  "qedit.text_short": "Text",
+  "qedit.arrow_title": "Arrow & Connector",
+  "qedit.arrow_label_placeholder": "Arrow label..."
 }

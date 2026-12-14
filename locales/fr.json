@@ -235,5 +235,12 @@
   "sketch.rough": "Brut",
 
   "gesture.undo_tap": "Annuler (tap 2 doigts)",
-  "gesture.redo_tap": "Rétablir (tap 3 doigts)"
+  "gesture.redo_tap": "Rétablir (tap 3 doigts)",
+
+  "qedit.tab_content": "Contenu",
+  "qedit.tab_style": "Style et Couleur",
+  "qedit.stroke_short": "Contour",
+  "qedit.text_short": "Texte",
+  "qedit.arrow_title": "Flèche et Connecteur",
+  "qedit.arrow_label_placeholder": "Libellé de la flèche..."
 }

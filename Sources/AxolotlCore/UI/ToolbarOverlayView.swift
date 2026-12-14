@@ -1709,6 +1709,631 @@ public struct SelectionInspectorHUD: View {
     }
 }
 
+// MARK: - Unified Double-Click Inspector & Editor (Content, Typography, Hue Colors, Sketch, Fill/Image, Arrows, Depth)
+
+public struct QuickEditorHUD: View {
+    @ObservedObject var controller: BoardController
+    @ObservedObject var l10n: L10n = .shared
+
+    private enum EditorTab: String {
+        case content
+        case style
+    }
+
+    private enum ColorTarget: String {
+        case fill
+        case stroke
+        case text
+    }
+
+    @State private var tab: EditorTab = .content
+    @State private var colorTarget: ColorTarget = .fill
+
+    public init(controller: BoardController) {
+        self.controller = controller
+    }
+
+    public var body: some View {
+        if let itemID = controller.editingTargetItemID,
+           let item = controller.project.items.first(where: { $0.id == itemID }) {
+            itemEditorCard(item)
+        } else if let connID = controller.editingTargetConnectionID,
+                  let conn = controller.project.connections.first(where: { $0.id == connID }) {
+            connectionEditorCard(conn)
+        }
+    }
+
+    private func itemEditorCard(_ item: BoardItem) -> some View {
+        let isMedia = (item.kind == .image || item.kind == .gif || item.kind == .video || item.kind == .livePhoto)
+        let isShapeOrFrame = (item.kind == .shape || item.kind == .frame)
+        let hasText = (item.kind == .plainText || item.kind == .markdown || item.kind == .code || isShapeOrFrame)
+        let grid = item.gridMetadata(cellSize: controller.project.gridCellSize)
+
+        return VStack(alignment: .leading, spacing: 10) {
+            // Header
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(Color(nsColor: AxolotlPalette.nsColor(fromHex: item.strokeColorHex)))
+                    .frame(width: 9, height: 9)
+                Text(item.title.isEmpty ? item.kind.rawValue.capitalized : item.title)
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .lineLimit(1)
+                Text(grid.cell)
+                    .font(.system(size: 9.5, weight: .medium).monospaced())
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 2)
+                    .background(Color.primary.opacity(0.08), in: Capsule())
+                Spacer()
+                Button(l10n.t("editor.done")) {
+                    controller.closeQuickEditor()
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.mini)
+            }
+
+            Picker("", selection: $tab) {
+                Text(l10n.t("qedit.tab_content")).tag(EditorTab.content)
+                Text(l10n.t("qedit.tab_style")).tag(EditorTab.style)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    if tab == .content {
+                        // Title / URL field
+                        if item.kind == .webLink {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("URL")
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundStyle(.secondary)
+                                TextField(l10n.t("editor.url_placeholder"), text: Binding(
+                                    get: { item.urlString ?? item.textContent },
+                                    set: { val in
+                                        var cleaned = val.trimmingCharacters(in: .whitespacesAndNewlines)
+                                        if !cleaned.isEmpty && !cleaned.lowercased().hasPrefix("http://") && !cleaned.lowercased().hasPrefix("https://") {
+                                            cleaned = "https://\(cleaned)"
+                                        }
+                                        controller.updateItem(id: item.id, recordUndo: false) {
+                                            $0.urlString = cleaned
+                                            $0.textContent = cleaned
+                                            $0.title = URL(string: cleaned)?.host ?? cleaned
+                                        }
+                                    }
+                                ))
+                                .textFieldStyle(.roundedBorder)
+                                .font(.system(size: 11.5))
+
+                                HStack(spacing: 6) {
+                                    Button(item.isWebEmbedActive ? l10n.t("web.card_mode") : l10n.t("web.embed_mode")) {
+                                        controller.toggleWebEmbed(itemID: item.id)
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+
+                                    if let u = item.urlString, let url = URL(string: u) {
+                                        Button("Safari ↗") {
+                                            NSWorkspace.shared.open(url)
+                                        }
+                                        .buttonStyle(.bordered)
+                                        .controlSize(.small)
+                                    }
+                                }
+                            }
+                        } else if item.kind != .plainText {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(l10n.t("editor.title_placeholder"))
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundStyle(.secondary)
+                                TextField(l10n.t("editor.title_placeholder"), text: Binding(
+                                    get: { item.title },
+                                    set: { val in
+                                        controller.updateItem(id: item.id, recordUndo: false) { $0.title = val }
+                                    }
+                                ))
+                                .textFieldStyle(.roundedBorder)
+                                .font(.system(size: 11.5))
+                            }
+                        }
+
+                        // Multi-line content for Free Text / Markdown / Code
+                        if item.kind == .plainText || item.kind == .markdown || item.kind == .code {
+                            VStack(alignment: .leading, spacing: 4) {
+                                if item.kind == .code {
+                                    TextField("Language (swift, python, ts...)", text: Binding(
+                                        get: { item.codeLanguage },
+                                        set: { val in
+                                            controller.updateItem(id: item.id, recordUndo: false) { $0.codeLanguage = val }
+                                        }
+                                    ))
+                                    .textFieldStyle(.roundedBorder)
+                                    .font(.system(size: 10.5, design: .monospaced))
+                                }
+
+                                TextEditor(text: Binding(
+                                    get: { item.textContent },
+                                    set: { val in
+                                        controller.updateItem(id: item.id, recordUndo: false) { $0.textContent = val }
+                                    }
+                                ))
+                                .font(item.kind == .code ? .system(size: 11.5, design: .monospaced) : .system(size: 12))
+                                .frame(height: 110)
+                                .scrollContentBackground(.hidden)
+                                .padding(6)
+                                .background(Color.black.opacity(0.25), in: RoundedRectangle(cornerRadius: 7))
+                                .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Color.white.opacity(0.14), lineWidth: 0.8))
+                            }
+                        }
+
+                        // Quick Typography Controls
+                        if hasText {
+                            VStack(alignment: .leading, spacing: 5) {
+                                HStack {
+                                    Text(l10n.t("inspector.text_size"))
+                                        .font(.system(size: 10.5, weight: .semibold))
+                                        .foregroundStyle(.secondary)
+                                    Spacer()
+                                    Text("\(Int(round(controller.selectionCurrentFontSize))) pt")
+                                        .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+                                }
+                                HStack(spacing: 6) {
+                                    Button("A-") { controller.setSelectionFontSize(controller.selectionCurrentFontSize - 2) }
+                                        .buttonStyle(.bordered)
+                                        .controlSize(.mini)
+                                    Slider(
+                                        value: Binding(
+                                            get: { controller.selectionCurrentFontSize },
+                                            set: { controller.setSelectionFontSize($0, recordUndo: false) }
+                                        ),
+                                        in: 9...72
+                                    )
+                                    Button("A+") { controller.setSelectionFontSize(controller.selectionCurrentFontSize + 2) }
+                                        .buttonStyle(.bordered)
+                                        .controlSize(.mini)
+                                }
+                            }
+                        }
+
+                        // Media quick actions
+                        if isMedia {
+                            HStack(spacing: 6) {
+                                Button {
+                                    controller.closeQuickEditor()
+                                    controller.onRequestBeginCrop?()
+                                } label: {
+                                    Label(l10n.t("ctx.crop"), systemImage: "crop")
+                                        .font(.system(size: 10.5))
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+
+                                Button { controller.flipSelectionHorizontal() } label: {
+                                    Image(systemName: "arrow.left.and.right.righttriangle.left.righttriangle.right")
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+
+                                Button { controller.flipSelectionVertical() } label: {
+                                    Image(systemName: "arrow.up.and.down.righttriangle.up.righttriangle.down")
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+
+                                Button { controller.toggleSelectionGrayscale() } label: {
+                                    Image(systemName: "circle.lefthalf.filled")
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                            }
+                        }
+
+                        // Quick Depth & Rotation
+                        depthAndRotationSection(item)
+                    } else {
+                        // STYLE TAB: Shape geometry, Excalidraw sketch style, Stroke width, Hue picker (Fill/Stroke/Text), Fill opacity & Background image
+                        if item.kind == .shape {
+                            VStack(alignment: .leading, spacing: 5) {
+                                Text(l10n.t("palette.shape_kind"))
+                                    .font(.system(size: 10.5, weight: .semibold))
+                                    .foregroundStyle(.secondary)
+                                HStack(spacing: 4) {
+                                    ForEach(ShapeKind.allCases, id: \.self) { kind in
+                                        let active = item.shapeKind == kind
+                                        Button {
+                                            controller.setSelectionShapeKind(kind)
+                                        } label: {
+                                            Image(systemName: shapeIcon(kind))
+                                                .font(.system(size: 13))
+                                                .frame(maxWidth: .infinity, minHeight: 28)
+                                                .foregroundStyle(active ? Color.pink : Color.primary)
+                                                .background(active ? Color.pink.opacity(0.2) : Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 6))
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                }
+                            }
+                        }
+
+                        if isShapeOrFrame {
+                            HStack {
+                                Text(l10n.t("sketch.title"))
+                                    .font(.system(size: 10.5, weight: .semibold))
+                                    .foregroundStyle(.secondary)
+                                Spacer()
+                                Picker("", selection: Binding(
+                                    get: { item.sketchStyle },
+                                    set: { controller.setSelectionSketchStyle($0) }
+                                )) {
+                                    Text(l10n.t("sketch.clean")).tag(SketchStyle.clean)
+                                    Text(l10n.t("sketch.sketchy")).tag(SketchStyle.sketchy)
+                                    Text(l10n.t("sketch.rough")).tag(SketchStyle.rough)
+                                }
+                                .pickerStyle(.segmented)
+                                .labelsHidden()
+                                .frame(width: 170)
+                            }
+
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack {
+                                    Text(l10n.t("inspector.stroke_width"))
+                                        .font(.system(size: 10.5))
+                                        .foregroundStyle(.secondary)
+                                    Spacer()
+                                    Text("\(Int(round(controller.selectionCurrentStrokeWidth))) pt")
+                                        .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+                                }
+                                Slider(
+                                    value: Binding(
+                                        get: { controller.selectionCurrentStrokeWidth },
+                                        set: { controller.setSelectionStrokeWidth($0, recordUndo: false) }
+                                    ),
+                                    in: 0.5...20.0
+                                )
+                            }
+                        }
+
+                        // Color target selector (Fill / Stroke / Text) + Modern Hue Color Picker
+                        Picker("", selection: $colorTarget) {
+                            if isShapeOrFrame {
+                                Text(l10n.t("inspector.fill")).tag(ColorTarget.fill)
+                            }
+                            Text(l10n.t("qedit.stroke_short")).tag(ColorTarget.stroke)
+                            if hasText {
+                                Text(l10n.t("qedit.text_short")).tag(ColorTarget.text)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+
+                        ModernHueColorPicker(hex: Binding(
+                            get: {
+                                switch colorTarget {
+                                case .fill: return item.colorHex
+                                case .stroke: return item.strokeColorHex
+                                case .text: return item.textColorHex
+                                }
+                            },
+                            set: { newHex in
+                                controller.updateItem(id: item.id, recordUndo: false) {
+                                    switch colorTarget {
+                                    case .fill: $0.colorHex = newHex
+                                    case .stroke: $0.strokeColorHex = newHex
+                                    case .text: $0.textColorHex = newHex
+                                    }
+                                }
+                            }
+                        ))
+
+                        // Opacity (Fill opacity for shapes/frames + overall item opacity)
+                        if isShapeOrFrame {
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack {
+                                    Text(l10n.t("inspector.fill_opacity"))
+                                        .font(.system(size: 10.5))
+                                        .foregroundStyle(.secondary)
+                                    Spacer()
+                                    Text("\(Int(round(item.fillOpacity * 100)))%")
+                                        .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+                                }
+                                Slider(
+                                    value: Binding(
+                                        get: { item.fillOpacity },
+                                        set: { controller.setSelectionFillOpacity($0, recordUndo: false) }
+                                    ),
+                                    in: 0.0...1.0
+                                )
+                            }
+
+                            HStack(spacing: 6) {
+                                Button(l10n.t("inspector.bg_image")) {
+                                    let panel = NSOpenPanel()
+                                    panel.allowedContentTypes = [.image]
+                                    panel.allowsMultipleSelection = false
+                                    if panel.runModal() == .OK, let url = panel.url {
+                                        controller.setSelectionBackgroundImage(from: url)
+                                    }
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+
+                                if item.backgroundImageFilename != nil {
+                                    Button(l10n.t("inspector.bg_image_clear")) {
+                                        controller.clearSelectionBackgroundImage()
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+                                }
+                            }
+                        }
+
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack {
+                                Text(l10n.t("ctx.opacity"))
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(.secondary)
+                                Spacer()
+                                Text("\(Int(round(item.opacity * 100)))%")
+                                    .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+                            }
+                            Slider(
+                                value: Binding(
+                                    get: { item.opacity },
+                                    set: { val in controller.updateItem(id: item.id, recordUndo: false) { $0.opacity = val } }
+                                ),
+                                in: 0.1...1.0
+                            )
+                        }
+                    }
+                }
+            }
+            .frame(maxHeight: 410)
+
+            Divider().opacity(0.25)
+
+            // Footer quick actions
+            HStack(spacing: 6) {
+                Button { controller.toggleItemLocked(id: item.id) } label: {
+                    Image(systemName: item.isLocked ? "lock.fill" : "lock.open")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+
+                Button { controller.duplicateSelection() } label: {
+                    Image(systemName: "plus.square.on.square")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+
+                Spacer()
+
+                Button(role: .destructive) {
+                    controller.closeQuickEditor()
+                    controller.deleteSelection()
+                } label: {
+                    Image(systemName: "trash")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+            }
+        }
+        .padding(12)
+        .frame(width: 304)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 13))
+        .overlay(RoundedRectangle(cornerRadius: 13).strokeBorder(Color.white.opacity(0.16), lineWidth: 0.9))
+        .shadow(color: Color.black.opacity(0.32), radius: 16, y: 6)
+        .onAppear {
+            tab = .content
+            if item.kind == .plainText {
+                colorTarget = .text
+            } else if isShapeOrFrame {
+                colorTarget = .fill
+            } else {
+                colorTarget = .stroke
+            }
+        }
+    }
+
+    private func depthAndRotationSection(_ item: BoardItem) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if controller.visibleLayerCount >= 2 {
+                let maxRank = max(1, controller.visibleLayerCount - 1)
+                let curRank = min(max(controller.selectionLayerRank, 0), maxRank)
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack {
+                        Text(l10n.t("inspector.depth_slider"))
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Text("\(curRank + 1) / \(maxRank + 1)")
+                            .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                            .contentTransition(.numericText())
+                    }
+                    Slider(
+                        value: Binding(
+                            get: { Double(curRank) },
+                            set: { val in
+                                withAnimation(.spring(response: 0.22, dampingFraction: 0.8)) {
+                                    controller.setSelectionLayerRank(Int(round(val)), recordUndo: false)
+                                }
+                            }
+                        ),
+                        in: 0...Double(maxRank),
+                        step: 1
+                    )
+                    .tint(Color.pink)
+                }
+            }
+
+            HStack(spacing: 6) {
+                Text("\(Int(round(item.rotationDegrees)))°")
+                    .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button("-90°") { controller.rotateSelection(byDegrees: -90) }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                Button("+90°") { controller.rotateSelection(byDegrees: 90) }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                if abs(item.rotationDegrees) > 0.1 {
+                    Button("0°") { controller.resetSelectionRotation() }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                }
+            }
+        }
+    }
+
+    private func connectionEditorCard(_ conn: BoardConnection) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Image(systemName: "arrow.up.right")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(Color.pink)
+                Text(l10n.t("qedit.arrow_title"))
+                    .font(.system(size: 12.5, weight: .semibold))
+                Spacer()
+                Button(l10n.t("editor.done")) {
+                    controller.closeQuickEditor()
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.mini)
+            }
+
+            TextField(l10n.t("qedit.arrow_label_placeholder"), text: Binding(
+                get: { conn.label },
+                set: { val in controller.updateConnection(id: conn.id, recordUndo: false) { $0.label = val } }
+            ))
+            .textFieldStyle(.roundedBorder)
+            .font(.system(size: 11.5))
+
+            Picker("", selection: Binding(
+                get: { conn.curveStyle },
+                set: { controller.setSelectionConnectionCurve($0) }
+            )) {
+                Text(l10n.t("arrow.curved")).tag(ConnectionCurveStyle.curved)
+                Text(l10n.t("arrow.straight")).tag(ConnectionCurveStyle.straight)
+                Text(l10n.t("arrow.elbow")).tag(ConnectionCurveStyle.elbow)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+
+            HStack(spacing: 6) {
+                Picker("", selection: Binding(
+                    get: { conn.style },
+                    set: { controller.setSelectionConnectionStyle($0) }
+                )) {
+                    Text(l10n.t("arrow.solid")).tag(ConnectionLineStyle.solid)
+                    Text(l10n.t("arrow.dashed")).tag(ConnectionLineStyle.dashed)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+
+                Picker("", selection: Binding(
+                    get: { conn.sketchStyle },
+                    set: { controller.setSelectionSketchStyle($0) }
+                )) {
+                    Text(l10n.t("sketch.clean")).tag(SketchStyle.clean)
+                    Text(l10n.t("sketch.sketchy")).tag(SketchStyle.sketchy)
+                    Text(l10n.t("sketch.rough")).tag(SketchStyle.rough)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text(l10n.t("inspector.stroke_width"))
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Text("\(Int(round(conn.lineWidth))) pt")
+                        .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+                }
+                Slider(
+                    value: Binding(
+                        get: { conn.lineWidth },
+                        set: { controller.setSelectionStrokeWidth($0, recordUndo: false) }
+                    ),
+                    in: 1...16
+                )
+            }
+
+            HStack(spacing: 6) {
+                Picker("", selection: Binding(
+                    get: { conn.startHead },
+                    set: { controller.setSelectionConnectionHeads(start: $0) }
+                )) {
+                    Text("·").tag(ArrowHeadStyle.none)
+                    Text("◀").tag(ArrowHeadStyle.arrow)
+                    Text("●").tag(ArrowHeadStyle.dot)
+                    Text("◆").tag(ArrowHeadStyle.diamond)
+                }
+                .pickerStyle(.menu)
+                .labelsHidden()
+                .frame(width: 68)
+
+                Button {
+                    controller.reverseSelectionConnections()
+                } label: {
+                    Image(systemName: "arrow.left.arrow.right")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+
+                Spacer()
+
+                Picker("", selection: Binding(
+                    get: { conn.endHead },
+                    set: { controller.setSelectionConnectionHeads(end: $0) }
+                )) {
+                    Text("·").tag(ArrowHeadStyle.none)
+                    Text("▶").tag(ArrowHeadStyle.arrow)
+                    Text("●").tag(ArrowHeadStyle.dot)
+                    Text("◆").tag(ArrowHeadStyle.diamond)
+                }
+                .pickerStyle(.menu)
+                .labelsHidden()
+                .frame(width: 68)
+            }
+
+            ModernHueColorPicker(hex: Binding(
+                get: { conn.colorHex },
+                set: { controller.setSelectionStrokeColor($0) }
+            ))
+
+            HStack {
+                Spacer()
+                Button(role: .destructive) {
+                    controller.closeQuickEditor()
+                    controller.deleteSelection()
+                } label: {
+                    Label(l10n.t("ctx.delete"), systemImage: "trash")
+                        .font(.system(size: 10.5))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+            }
+        }
+        .padding(12)
+        .frame(width: 304)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 13))
+        .overlay(RoundedRectangle(cornerRadius: 13).strokeBorder(Color.white.opacity(0.16), lineWidth: 0.9))
+        .shadow(color: Color.black.opacity(0.32), radius: 16, y: 6)
+    }
+
+    private func shapeIcon(_ kind: ShapeKind) -> String {
+        switch kind {
+        case .roundedRect: return "app"
+        case .rectangle: return "rectangle"
+        case .ellipse: return "circle"
+        case .diamond: return "diamond"
+        case .pill: return "capsule"
+        }
+    }
+}
+
 // MARK: - Bottom Center Tool Dock + Discreet Color Palette
 
 public struct BottomToolDockHUD: View {
