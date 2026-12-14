@@ -7,7 +7,9 @@ private func makeBackpackItemProvider(assetID: String, typeIdentifier: String) -
     let provider = NSItemProvider()
     let payload = Data(assetID.utf8)
     provider.registerDataRepresentation(forTypeIdentifier: typeIdentifier, visibility: .ownProcess) { completion in
-        completion(payload, nil)
+        Task { @MainActor in
+            completion(payload, nil)
+        }
         return nil
     }
     return provider
