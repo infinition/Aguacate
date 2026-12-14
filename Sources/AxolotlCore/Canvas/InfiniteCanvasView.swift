@@ -72,10 +72,19 @@ public final class InfiniteCanvasView: NSView, NSTextViewDelegate {
     }
 
     private struct SnapCandidate {
-        let itemID: String
+        let itemID: String?
+        let strokeID: String?
+        let strokeVertexIndex: Int?
         let anchor: ConnectionAnchor
         let point: CGPoint
         let normal: CGPoint
+    }
+
+    private enum StrokeHandleKind: Equatable {
+        case vertex(Int)
+        case edgeMidpoint(Int)
+        case resize(HandleKind)
+        case rotate
     }
 
     private enum DragMode {
@@ -84,8 +93,11 @@ public final class InfiniteCanvasView: NSView, NSTextViewDelegate {
         case movingSelection(startWorld: CGPoint, snapshot: SelectionSnapshot, didRecordUndo: Bool)
         case resizingItem(id: String, handle: HandleKind, startWorld: CGPoint, initialItem: BoardItem, didRecordUndo: Bool)
         case rotatingItem(id: String, startAngleRad: Double, initialRotation: Double, didRecordUndo: Bool)
+        case draggingStrokeVertex(strokeID: String, vertexIndex: Int, isSharedClosing: Bool, didRecordUndo: Bool)
+        case resizingStroke(strokeID: String, handle: HandleKind, startWorld: CGPoint, initialPoints: [InkPoint], initialBounds: CGRect, didRecordUndo: Bool)
+        case rotatingStroke(strokeID: String, pivotWorld: CGPoint, startAngleRad: Double, initialPoints: [InkPoint], didRecordUndo: Bool)
         case marquee(startWorld: CGPoint, currentWorld: CGPoint)
-        case drawingArrow(fromItemID: String?, fromAnchor: ConnectionAnchor, startWorld: CGPoint, currentWorld: CGPoint)
+        case drawingArrow(fromItemID: String?, fromStrokeID: String?, fromStrokeVertexIndex: Int?, fromAnchor: ConnectionAnchor, startWorld: CGPoint, currentWorld: CGPoint)
         case reconnectingArrow(connID: String, isStartEnd: Bool, didRecordUndo: Bool)
         case drawingInk(points: [InkPoint], cursorWorld: CGPoint, quickSnapped: Bool, isClosedShape: Bool)
         case erasing(didRecordUndo: Bool)
@@ -106,6 +118,7 @@ public final class InfiniteCanvasView: NSView, NSTextViewDelegate {
     private var cropSession: CropSession?
     private var activeArrowSnap: SnapCandidate?
     private var hoveredSnapItemID: String?
+    private var hoveredSnapStrokeID: String?
     private var liveRotationBadge: (text: String, viewPoint: CGPoint)?
     private var lastMouseViewPoint: CGPoint = .zero
     private var contextMenuWorldPoint: CGPoint = .zero
@@ -907,12 +920,12 @@ public final class InfiniteCanvasView: NSView, NSTextViewDelegate {
             for idx in controller.project.connections.indices {
                 let id = controller.project.connections[idx].id
                 guard let orig = snap.connPoints[id] else { continue }
-                if controller.project.connections[idx].fromItemID == nil {
+                if controller.project.connections[idx].fromItemID == nil && controller.project.connections[idx].fromStrokeID == nil {
                     let p = BoardLayoutEngine.rotatePoint(orig.start, around: pivot, degrees: deltaDeg)
                     controller.project.connections[idx].startX = Double(p.x)
                     controller.project.connections[idx].startY = Double(p.y)
                 }
-                if controller.project.connections[idx].toItemID == nil {
+                if controller.project.connections[idx].toItemID == nil && controller.project.connections[idx].toStrokeID == nil {
                     let p = BoardLayoutEngine.rotatePoint(orig.end, around: pivot, degrees: deltaDeg)
                     controller.project.connections[idx].endX = Double(p.x)
                     controller.project.connections[idx].endY = Double(p.y)
@@ -959,11 +972,11 @@ public final class InfiniteCanvasView: NSView, NSTextViewDelegate {
             for idx in controller.project.connections.indices {
                 let id = controller.project.connections[idx].id
                 guard let orig = snap.connPoints[id] else { continue }
-                if controller.project.connections[idx].fromItemID == nil {
+                if controller.project.connections[idx].fromItemID == nil && controller.project.connections[idx].fromStrokeID == nil {
                     controller.project.connections[idx].startX = Double(pivot.x) + (Double(orig.start.x) - Double(pivot.x)) * sx
                     controller.project.connections[idx].startY = Double(pivot.y) + (Double(orig.start.y) - Double(pivot.y)) * sy
                 }
-                if controller.project.connections[idx].toItemID == nil {
+                if controller.project.connections[idx].toItemID == nil && controller.project.connections[idx].toStrokeID == nil {
                     controller.project.connections[idx].endX = Double(pivot.x) + (Double(orig.end.x) - Double(pivot.x)) * sx
                     controller.project.connections[idx].endY = Double(pivot.y) + (Double(orig.end.y) - Double(pivot.y)) * sy
                 }
@@ -1039,11 +1052,11 @@ public final class InfiniteCanvasView: NSView, NSTextViewDelegate {
         for idx in controller.project.connections.indices {
             let id = controller.project.connections[idx].id
             guard let orig = snapshot.connPoints[id] else { continue }
-            if controller.project.connections[idx].fromItemID == nil {
+            if controller.project.connections[idx].fromItemID == nil && controller.project.connections[idx].fromStrokeID == nil {
                 controller.project.connections[idx].startX = Double(orig.start.x) + dx
                 controller.project.connections[idx].startY = Double(orig.start.y) + dy
             }
-            if controller.project.connections[idx].toItemID == nil {
+            if controller.project.connections[idx].toItemID == nil && controller.project.connections[idx].toStrokeID == nil {
                 controller.project.connections[idx].endX = Double(orig.end.x) + dx
                 controller.project.connections[idx].endY = Double(orig.end.y) + dy
             }
@@ -1338,18 +1351,30 @@ public final class InfiniteCanvasView: NSView, NSTextViewDelegate {
                 orderSub.addItem(makeMenuItem(l10n.t("ctx.bring_forward"), action: #selector(ctxBringForward)))
                 orderSub.addItem(makeMenuItem(l10n.t("ctx.send_backward"), action: #selector(ctxSendBackward)))
                 orderSub.addItem(makeMenuItem(l10n.t("ctx.send_back"), action: #selector(ctxSendBack)))
-                orderSub.addItem(.separator())
-                if itemCount >= 2 {
-                    orderSub.addItem(makeMenuItem(l10n.t("ctx.group"), action: #selector(ctxGroup)))
+                if itemCount >= 1 {
+                    orderSub.addItem(.separator())
+                    if itemCount >= 2 {
+                        orderSub.addItem(makeMenuItem(l10n.t("ctx.group"), action: #selector(ctxGroup)))
+                    }
+                    let hasGrouped = controller.project.items.contains { controller.selectedItemIDs.contains($0.id) && $0.groupID != nil }
+                    if hasGrouped {
+                        orderSub.addItem(makeMenuItem(l10n.t("ctx.ungroup"), action: #selector(ctxUngroup)))
+                    }
+                    orderSub.addItem(.separator())
+                    let hasUnlocked = controller.project.items.contains { controller.selectedItemIDs.contains($0.id) && !$0.isLocked }
+                    orderSub.addItem(makeMenuItem(hasUnlocked ? l10n.t("ctx.lock") : l10n.t("ctx.unlock"), action: #selector(ctxToggleLock)))
+                    orderSub.addItem(makeMenuItem(l10n.t("ctx.hide"), action: #selector(ctxHide)))
                 }
-                let hasGrouped = controller.project.items.contains { controller.selectedItemIDs.contains($0.id) && $0.groupID != nil }
-                if hasGrouped {
-                    orderSub.addItem(makeMenuItem(l10n.t("ctx.ungroup"), action: #selector(ctxUngroup)))
-                }
-                orderSub.addItem(.separator())
-                let hasUnlocked = controller.project.items.contains { controller.selectedItemIDs.contains($0.id) && !$0.isLocked }
-                orderSub.addItem(makeMenuItem(hasUnlocked ? l10n.t("ctx.lock") : l10n.t("ctx.unlock"), action: #selector(ctxToggleLock)))
-                orderSub.addItem(makeMenuItem(l10n.t("ctx.hide"), action: #selector(ctxHide)))
+                orderItem.submenu = orderSub
+                menu.addItem(orderItem)
+            } else {
+                // Allow layer Z-ordering for drawn shapes/polygons (InkStroke) and arrows too
+                let orderItem = NSMenuItem(title: l10n.t("ctx.order"), action: nil, keyEquivalent: "")
+                let orderSub = NSMenu()
+                orderSub.addItem(makeMenuItem(l10n.t("ctx.bring_front"), action: #selector(ctxBringFront)))
+                orderSub.addItem(makeMenuItem(l10n.t("ctx.bring_forward"), action: #selector(ctxBringForward)))
+                orderSub.addItem(makeMenuItem(l10n.t("ctx.send_backward"), action: #selector(ctxSendBackward)))
+                orderSub.addItem(makeMenuItem(l10n.t("ctx.send_back"), action: #selector(ctxSendBack)))
                 orderItem.submenu = orderSub
                 menu.addItem(orderItem)
             }
@@ -1476,15 +1501,17 @@ public final class InfiniteCanvasView: NSView, NSTextViewDelegate {
             return
         }
 
-        // Highlight magnetic side anchors while Arrow tool is active
+        // Highlight magnetic side/vertex anchors while Arrow tool is active (items AND drawn polygons/shapes)
         if controller.activeTool == .arrow {
-            let snap = findMagneticSnap(atWorldPoint: worldPt, excludingItemID: nil)
+            let snap = findMagneticSnap(atWorldPoint: worldPt, excludingItemID: nil, excludingStrokeID: nil)
             activeArrowSnap = snap
             hoveredSnapItemID = snap?.itemID ?? topItem(at: worldPt)?.id
+            hoveredSnapStrokeID = snap?.strokeID ?? strokeHit(atWorldPoint: worldPt)?.id
             needsDisplay = true
-        } else if activeArrowSnap != nil || hoveredSnapItemID != nil {
+        } else if activeArrowSnap != nil || hoveredSnapItemID != nil || hoveredSnapStrokeID != nil {
             activeArrowSnap = nil
             hoveredSnapItemID = nil
+            hoveredSnapStrokeID = nil
             needsDisplay = true
         }
 
@@ -1628,16 +1655,49 @@ public final class InfiniteCanvasView: NSView, NSTextViewDelegate {
         }
 
         if controller.activeTool == .arrow {
-            if let snap = findMagneticSnap(atWorldPoint: worldPt, excludingItemID: nil) {
-                dragMode = .drawingArrow(fromItemID: snap.itemID, fromAnchor: snap.anchor, startWorld: snap.point, currentWorld: snap.point)
+            if let snap = findMagneticSnap(atWorldPoint: worldPt, excludingItemID: nil, excludingStrokeID: nil) {
+                dragMode = .drawingArrow(
+                    fromItemID: snap.itemID,
+                    fromStrokeID: snap.strokeID,
+                    fromStrokeVertexIndex: snap.strokeVertexIndex,
+                    fromAnchor: snap.anchor,
+                    startWorld: snap.point,
+                    currentWorld: snap.point
+                )
                 activeArrowSnap = snap
                 hoveredSnapItemID = snap.itemID
+                hoveredSnapStrokeID = snap.strokeID
+            } else if let hitStroke = strokeHit(atWorldPoint: worldPt) {
+                let nearest = nearestStrokeAnchor(for: hitStroke, to: worldPt)
+                dragMode = .drawingArrow(
+                    fromItemID: nil,
+                    fromStrokeID: hitStroke.id,
+                    fromStrokeVertexIndex: nearest.vertexIndex,
+                    fromAnchor: nearest.anchor,
+                    startWorld: nearest.point,
+                    currentWorld: nearest.point
+                )
+                hoveredSnapStrokeID = hitStroke.id
             } else if let hitItem = topItem(at: worldPt) {
                 let nearest = BoardLayoutEngine.nearestAnchor(for: hitItem, to: worldPt)
-                dragMode = .drawingArrow(fromItemID: hitItem.id, fromAnchor: nearest.anchor, startWorld: nearest.point, currentWorld: nearest.point)
+                dragMode = .drawingArrow(
+                    fromItemID: hitItem.id,
+                    fromStrokeID: nil,
+                    fromStrokeVertexIndex: nil,
+                    fromAnchor: nearest.anchor,
+                    startWorld: nearest.point,
+                    currentWorld: nearest.point
+                )
                 hoveredSnapItemID = hitItem.id
             } else {
-                dragMode = .drawingArrow(fromItemID: nil, fromAnchor: .auto, startWorld: worldPt, currentWorld: worldPt)
+                dragMode = .drawingArrow(
+                    fromItemID: nil,
+                    fromStrokeID: nil,
+                    fromStrokeVertexIndex: nil,
+                    fromAnchor: .auto,
+                    startWorld: worldPt,
+                    currentWorld: worldPt
+                )
             }
             needsDisplay = true
             return
@@ -1755,10 +1815,135 @@ public final class InfiniteCanvasView: NSView, NSTextViewDelegate {
             }
         }
 
-        // PRIORITY 2: Hit-test foreground (non-frame) items first; check arrows & ink strokes BEFORE background frames
-        // so arrows crossing over a group frame are effortless to click and double-click.
+        // PRIORITY 1B: Hit-test polygon vertex handles, edge-midpoint insertion handles, and resize/rotation handles on selected InkStrokes
+        if let (handleStroke, strokeHandle) = hitTestSelectedStrokeHandle(atViewPoint: viewPt) {
+            switch strokeHandle {
+            case .vertex(let vIdx):
+                let isShared = (vIdx == 0 && handleStroke.hasSharedClosingPoint)
+                dragMode = .draggingStrokeVertex(strokeID: handleStroke.id, vertexIndex: vIdx, isSharedClosing: isShared, didRecordUndo: false)
+                needsDisplay = true
+                return
+
+            case .edgeMidpoint(let edgeIdx):
+                // Insert a new vertex at the edge midpoint and immediately drag it to deform the polygon
+                if let sIdx = controller.project.strokes.firstIndex(where: { $0.id == handleStroke.id }),
+                   edgeIdx + 1 < controller.project.strokes[sIdx].points.count {
+                    controller.pushUndoSnapshot()
+                    let a = controller.project.strokes[sIdx].points[edgeIdx]
+                    let b = controller.project.strokes[sIdx].points[edgeIdx + 1]
+                    let inserted = InkPoint(x: (a.x + b.x) / 2.0, y: (a.y + b.y) / 2.0, pressure: (a.pressure + b.pressure) / 2.0)
+                    let insertIndex = edgeIdx + 1
+                    controller.project.strokes[sIdx].points.insert(inserted, at: insertIndex)
+                    // Shift any arrow vertex indices after insertion point so existing connections stay glued
+                    for cIdx in controller.project.connections.indices {
+                        if controller.project.connections[cIdx].fromStrokeID == handleStroke.id,
+                           let fv = controller.project.connections[cIdx].fromStrokeVertexIndex, fv >= insertIndex {
+                            controller.project.connections[cIdx].fromStrokeVertexIndex = fv + 1
+                        }
+                        if controller.project.connections[cIdx].toStrokeID == handleStroke.id,
+                           let tv = controller.project.connections[cIdx].toStrokeVertexIndex, tv >= insertIndex {
+                            controller.project.connections[cIdx].toStrokeVertexIndex = tv + 1
+                        }
+                    }
+                    dragMode = .draggingStrokeVertex(strokeID: handleStroke.id, vertexIndex: insertIndex, isSharedClosing: false, didRecordUndo: true)
+                    needsDisplay = true
+                    return
+                }
+
+            case .rotate:
+                if let box = strokeTightBounds(handleStroke) {
+                    let pivot = CGPoint(x: box.midX, y: box.midY)
+                    let startAngle = atan2(Double(worldPt.y - pivot.y), Double(worldPt.x - pivot.x))
+                    dragMode = .rotatingStroke(
+                        strokeID: handleStroke.id,
+                        pivotWorld: pivot,
+                        startAngleRad: startAngle,
+                        initialPoints: handleStroke.points,
+                        didRecordUndo: false
+                    )
+                    needsDisplay = true
+                    return
+                }
+
+            case .resize(let kind):
+                if let box = strokeTightBounds(handleStroke) {
+                    dragMode = .resizingStroke(
+                        strokeID: handleStroke.id,
+                        handle: kind,
+                        startWorld: worldPt,
+                        initialPoints: handleStroke.points,
+                        initialBounds: box,
+                        didRecordUndo: false
+                    )
+                    needsDisplay = true
+                    return
+                }
+            }
+        }
+
+        // PRIORITY 2: Unified Z-order hit-testing between foreground items, arrows, and drawn shapes/strokes
+        // (background `.frame` items remain clickable at PRIORITY 5 so elements inside/over them stay effortless to grab)
         let hitCandidate = topItem(at: worldPt)
-        if let hit = hitCandidate, hit.kind != .frame {
+        let fgItem: BoardItem? = (hitCandidate?.kind != .frame) ? hitCandidate : nil
+        let hitStroke = strokeHit(atWorldPoint: worldPt)
+        let hitConn = connectionHit(atWorldPoint: worldPt)
+
+        // Pick the frontmost hit among foreground item, stroke, and connection using unified Z-order
+        let maxItemZ = controller.project.items.map(\.zIndex).max() ?? 0
+        let itemZ = fgItem.map { $0.zIndex } ?? Int.min
+        let strokeZ = hitStroke.map { s in s.zIndex != 0 ? s.zIndex : (maxItemZ + controller.project.connections.count + 1) } ?? Int.min
+        let connZ = hitConn.map { c in c.zIndex != 0 ? c.zIndex : (maxItemZ + 1) } ?? Int.min
+
+        // Prefer diagram arrow when it is at or above the item/stroke (or when nothing else is hit)
+        if let conn = hitConn, connZ >= itemZ && connZ >= strokeZ {
+            if event.clickCount == 2 {
+                controller.openQuickEditor(connectionID: conn.id)
+                return
+            }
+            if event.modifierFlags.contains(.shift) {
+                if controller.selectedConnectionIDs.contains(conn.id) {
+                    controller.selectedConnectionIDs.remove(conn.id)
+                } else {
+                    controller.selectedConnectionIDs.insert(conn.id)
+                }
+            } else if !controller.selectedConnectionIDs.contains(conn.id) {
+                controller.selectedConnectionIDs = [conn.id]
+                controller.selectedItemIDs.removeAll()
+                controller.selectedStrokeIDs.removeAll()
+            }
+            let snap = captureSelectionSnapshot()
+            dragMode = .movingSelection(startWorld: worldPt, snapshot: snap, didRecordUndo: false)
+            needsDisplay = true
+            return
+        }
+
+        // Prefer drawn shape/stroke when it sits in front of any foreground item underneath it
+        if let stroke = hitStroke, strokeZ >= itemZ {
+            if event.clickCount == 2 {
+                controller.openQuickEditor(strokeID: stroke.id)
+                if stroke.isClosed || stroke.points.count >= 3 {
+                    beginInShapeTextEditing(stroke: stroke)
+                }
+                return
+            }
+            if event.modifierFlags.contains(.shift) {
+                if controller.selectedStrokeIDs.contains(stroke.id) {
+                    controller.selectedStrokeIDs.remove(stroke.id)
+                } else {
+                    controller.selectedStrokeIDs.insert(stroke.id)
+                }
+            } else if !controller.selectedStrokeIDs.contains(stroke.id) {
+                controller.selectedStrokeIDs = [stroke.id]
+                controller.selectedItemIDs.removeAll()
+                controller.selectedConnectionIDs.removeAll()
+            }
+            let snap = captureSelectionSnapshot()
+            dragMode = .movingSelection(startWorld: worldPt, snapshot: snap, didRecordUndo: false)
+            needsDisplay = true
+            return
+        }
+
+        if let hit = fgItem {
             if handleInlineCardButtonClick(item: hit, worldPoint: worldPt) {
                 return
             }
@@ -1790,8 +1975,7 @@ public final class InfiniteCanvasView: NSView, NSTextViewDelegate {
             return
         }
 
-        // PRIORITY 3: Hit-test diagram arrows (including generous click tolerance & arrow labels)
-        if let conn = connectionHit(atWorldPoint: worldPt) {
+        if let conn = hitConn {
             if event.clickCount == 2 {
                 controller.openQuickEditor(connectionID: conn.id)
                 return
@@ -1813,8 +1997,7 @@ public final class InfiniteCanvasView: NSView, NSTextViewDelegate {
             return
         }
 
-        // PRIORITY 4: Hit-test freehand ink strokes (outline or filled closed interior)
-        if let stroke = strokeHit(atWorldPoint: worldPt) {
+        if let stroke = hitStroke {
             if event.clickCount == 2 {
                 controller.openQuickEditor(strokeID: stroke.id)
                 if stroke.isClosed || stroke.points.count >= 3 {
@@ -2011,12 +2194,87 @@ public final class InfiniteCanvasView: NSView, NSTextViewDelegate {
             )
             needsDisplay = true
 
-        case .drawingArrow(let fromID, let fromAnchor, let startWorld, _):
-            let snap = findMagneticSnap(atWorldPoint: worldPt, excludingItemID: fromID)
+        case .draggingStrokeVertex(let strokeID, let vIdx, let isSharedClosing, let didRecordUndo):
+            if !didRecordUndo {
+                controller.pushUndoSnapshot()
+                dragMode = .draggingStrokeVertex(strokeID: strokeID, vertexIndex: vIdx, isSharedClosing: isSharedClosing, didRecordUndo: true)
+            }
+            if let sIdx = controller.project.strokes.firstIndex(where: { $0.id == strokeID }),
+               vIdx >= 0 && vIdx < controller.project.strokes[sIdx].points.count {
+                let p = controller.project.strokes[sIdx].points[vIdx].pressure
+                let updated = InkPoint(x: Double(worldPt.x), y: Double(worldPt.y), pressure: p)
+                controller.project.strokes[sIdx].points[vIdx] = updated
+                if isSharedClosing, let lastIdx = controller.project.strokes[sIdx].points.indices.last, lastIdx != vIdx {
+                    controller.project.strokes[sIdx].points[lastIdx] = updated
+                }
+            }
+            needsDisplay = true
+
+        case .resizingStroke(let strokeID, let handle, let startWorld, let initialPoints, let initialBounds, let didRecordUndo):
+            if !didRecordUndo {
+                controller.pushUndoSnapshot()
+                dragMode = .resizingStroke(strokeID: strokeID, handle: handle, startWorld: startWorld, initialPoints: initialPoints, initialBounds: initialBounds, didRecordUndo: true)
+            }
+            if let sIdx = controller.project.strokes.firstIndex(where: { $0.id == strokeID }) {
+                let dummy = BoardItem(
+                    kind: .shape,
+                    x: Double(initialBounds.origin.x),
+                    y: Double(initialBounds.origin.y),
+                    width: max(20.0, Double(initialBounds.width)),
+                    height: max(20.0, Double(initialBounds.height))
+                )
+                let newRect = computeResizedFrame(
+                    initial: dummy,
+                    handle: handle,
+                    startWorld: startWorld,
+                    currentWorld: worldPt,
+                    freeAspect: event.modifierFlags.contains(.shift),
+                    fromCenter: event.modifierFlags.contains(.option)
+                )
+                let sx = newRect.width / max(initialBounds.width, 1.0)
+                let sy = newRect.height / max(initialBounds.height, 1.0)
+                controller.project.strokes[sIdx].points = initialPoints.map { pt in
+                    let nx = Double(newRect.minX) + (pt.x - Double(initialBounds.minX)) * Double(sx)
+                    let ny = Double(newRect.minY) + (pt.y - Double(initialBounds.minY)) * Double(sy)
+                    return InkPoint(x: nx, y: ny, pressure: pt.pressure, altitude: pt.altitude)
+                }
+            }
+            needsDisplay = true
+
+        case .rotatingStroke(let strokeID, let pivotWorld, let startAngleRad, let initialPoints, let didRecordUndo):
+            if !didRecordUndo {
+                controller.pushUndoSnapshot()
+                dragMode = .rotatingStroke(strokeID: strokeID, pivotWorld: pivotWorld, startAngleRad: startAngleRad, initialPoints: initialPoints, didRecordUndo: true)
+            }
+            if let sIdx = controller.project.strokes.firstIndex(where: { $0.id == strokeID }) {
+                let curAngle = atan2(Double(worldPt.y - pivotWorld.y), Double(worldPt.x - pivotWorld.x))
+                var deg = (curAngle - startAngleRad) * 180.0 / .pi
+                if event.modifierFlags.contains(.shift) {
+                    deg = (deg / 15.0).rounded() * 15.0
+                }
+                deg = BoardLayoutEngine.normalizeAngle(deg)
+                controller.project.strokes[sIdx].points = initialPoints.map { pt in
+                    let r = BoardLayoutEngine.rotatePoint(CGPoint(x: pt.x, y: pt.y), around: pivotWorld, degrees: deg)
+                    return InkPoint(x: Double(r.x), y: Double(r.y), pressure: pt.pressure, altitude: pt.altitude)
+                }
+                liveRotationBadge = (String(format: "%.0f°", deg), CGPoint(x: viewPt.x + 14, y: viewPt.y - 24))
+            }
+            needsDisplay = true
+
+        case .drawingArrow(let fromID, let fromStrokeID, let fromStrokeVertexIndex, let fromAnchor, let startWorld, _):
+            let snap = findMagneticSnap(atWorldPoint: worldPt, excludingItemID: fromID, excludingStrokeID: fromStrokeID)
             activeArrowSnap = snap
             hoveredSnapItemID = snap?.itemID ?? topItem(at: worldPt)?.id
+            hoveredSnapStrokeID = snap?.strokeID ?? strokeHit(atWorldPoint: worldPt)?.id
             let targetPt = snap?.point ?? worldPt
-            dragMode = .drawingArrow(fromItemID: fromID, fromAnchor: fromAnchor, startWorld: startWorld, currentWorld: targetPt)
+            dragMode = .drawingArrow(
+                fromItemID: fromID,
+                fromStrokeID: fromStrokeID,
+                fromStrokeVertexIndex: fromStrokeVertexIndex,
+                fromAnchor: fromAnchor,
+                startWorld: startWorld,
+                currentWorld: targetPt
+            )
             needsDisplay = true
 
         case .reconnectingArrow(let connID, let isStartEnd, let didRecordUndo):
@@ -2026,18 +2284,24 @@ public final class InfiniteCanvasView: NSView, NSTextViewDelegate {
             }
             if let idx = controller.project.connections.firstIndex(where: { $0.id == connID }) {
                 let otherItemID = isStartEnd ? controller.project.connections[idx].toItemID : controller.project.connections[idx].fromItemID
-                let snap = findMagneticSnap(atWorldPoint: worldPt, excludingItemID: otherItemID)
+                let otherStrokeID = isStartEnd ? controller.project.connections[idx].toStrokeID : controller.project.connections[idx].fromStrokeID
+                let snap = findMagneticSnap(atWorldPoint: worldPt, excludingItemID: otherItemID, excludingStrokeID: otherStrokeID)
                 activeArrowSnap = snap
                 hoveredSnapItemID = snap?.itemID ?? topItem(at: worldPt)?.id
+                hoveredSnapStrokeID = snap?.strokeID ?? strokeHit(atWorldPoint: worldPt)?.id
 
                 if isStartEnd {
                     if let snap {
                         controller.project.connections[idx].fromItemID = snap.itemID
+                        controller.project.connections[idx].fromStrokeID = snap.strokeID
+                        controller.project.connections[idx].fromStrokeVertexIndex = snap.strokeVertexIndex
                         controller.project.connections[idx].fromAnchor = snap.anchor
                         controller.project.connections[idx].startX = Double(snap.point.x)
                         controller.project.connections[idx].startY = Double(snap.point.y)
                     } else {
                         controller.project.connections[idx].fromItemID = nil
+                        controller.project.connections[idx].fromStrokeID = nil
+                        controller.project.connections[idx].fromStrokeVertexIndex = nil
                         controller.project.connections[idx].fromAnchor = .auto
                         controller.project.connections[idx].startX = Double(worldPt.x)
                         controller.project.connections[idx].startY = Double(worldPt.y)
@@ -2045,11 +2309,15 @@ public final class InfiniteCanvasView: NSView, NSTextViewDelegate {
                 } else {
                     if let snap {
                         controller.project.connections[idx].toItemID = snap.itemID
+                        controller.project.connections[idx].toStrokeID = snap.strokeID
+                        controller.project.connections[idx].toStrokeVertexIndex = snap.strokeVertexIndex
                         controller.project.connections[idx].toAnchor = snap.anchor
                         controller.project.connections[idx].endX = Double(snap.point.x)
                         controller.project.connections[idx].endY = Double(snap.point.y)
                     } else {
                         controller.project.connections[idx].toItemID = nil
+                        controller.project.connections[idx].toStrokeID = nil
+                        controller.project.connections[idx].toStrokeVertexIndex = nil
                         controller.project.connections[idx].toAnchor = .auto
                         controller.project.connections[idx].endX = Double(worldPt.x)
                         controller.project.connections[idx].endY = Double(worldPt.y)
@@ -2128,41 +2396,67 @@ public final class InfiniteCanvasView: NSView, NSTextViewDelegate {
         case .movingSelection(_, _, let didRecordUndo),
              .resizingItem(_, _, _, _, let didRecordUndo),
              .rotatingItem(_, _, _, let didRecordUndo),
+             .draggingStrokeVertex(_, _, _, let didRecordUndo),
+             .resizingStroke(_, _, _, _, _, let didRecordUndo),
+             .rotatingStroke(_, _, _, _, let didRecordUndo),
              .reconnectingArrow(_, _, let didRecordUndo):
             activeArrowSnap = nil
             hoveredSnapItemID = nil
+            hoveredSnapStrokeID = nil
             if didRecordUndo {
                 controller.scheduleSave()
             }
 
-        case .drawingArrow(let fromID, let fromAnchor, let startWorld, let curWorld):
-            let snap = findMagneticSnap(atWorldPoint: worldPt, excludingItemID: fromID)
-            let toItem = snap == nil ? topItem(at: worldPt) : nil
+        case .drawingArrow(let fromID, let fromStrokeID, let fromStrokeVertexIndex, let fromAnchor, let startWorld, let curWorld):
+            let snap = findMagneticSnap(atWorldPoint: worldPt, excludingItemID: fromID, excludingStrokeID: fromStrokeID)
+            let toStrokeHit = snap == nil ? strokeHit(atWorldPoint: worldPt) : nil
+            let toItem = (snap == nil && toStrokeHit == nil) ? topItem(at: worldPt) : nil
             let toID: String?
+            let toStrokeID: String?
+            let toStrokeVertexIndex: Int?
             let toAnchor: ConnectionAnchor
             let finalEnd: CGPoint
             if let snap {
                 toID = snap.itemID
+                toStrokeID = snap.strokeID
+                toStrokeVertexIndex = snap.strokeVertexIndex
                 toAnchor = snap.anchor
                 finalEnd = snap.point
+            } else if let hitStroke = toStrokeHit, hitStroke.id != fromStrokeID {
+                let nearest = nearestStrokeAnchor(for: hitStroke, to: worldPt)
+                toID = nil
+                toStrokeID = hitStroke.id
+                toStrokeVertexIndex = nearest.vertexIndex
+                toAnchor = nearest.anchor
+                finalEnd = nearest.point
             } else if let hit = toItem, hit.id != fromID {
                 let nearest = BoardLayoutEngine.nearestAnchor(for: hit, to: worldPt)
                 toID = hit.id
+                toStrokeID = nil
+                toStrokeVertexIndex = nil
                 toAnchor = nearest.anchor
                 finalEnd = nearest.point
             } else {
                 toID = nil
+                toStrokeID = nil
+                toStrokeVertexIndex = nil
                 toAnchor = .auto
                 finalEnd = curWorld
             }
             activeArrowSnap = nil
             hoveredSnapItemID = nil
+            hoveredSnapStrokeID = nil
 
             let dist = hypot(finalEnd.x - startWorld.x, finalEnd.y - startWorld.y)
-            if dist >= 12 || (fromID != nil && toID != nil) {
+            let hasConnectedEndpoints = (fromID != nil || fromStrokeID != nil) && (toID != nil || toStrokeID != nil)
+            if dist >= 12 || hasConnectedEndpoints {
                 let conn = BoardConnection(
                     fromItemID: fromID,
                     toItemID: toID,
+                    fromStrokeID: fromStrokeID,
+                    toStrokeID: toStrokeID,
+                    fromStrokeVertexIndex: fromStrokeVertexIndex,
+                    toStrokeVertexIndex: toStrokeVertexIndex,
                     fromAnchor: fromAnchor,
                     toAnchor: toAnchor,
                     startX: Double(startWorld.x),
@@ -2940,7 +3234,218 @@ public final class InfiniteCanvasView: NSView, NSTextViewDelegate {
             }
             return
         }
+        if let (_, strokeHandle) = hitTestSelectedStrokeHandle(atViewPoint: viewPt) {
+            switch strokeHandle {
+            case .vertex, .edgeMidpoint: NSCursor.crosshair.set()
+            case .rotate: NSCursor.pointingHand.set()
+            case .resize(let h):
+                switch h {
+                case .left, .right: NSCursor.resizeLeftRight.set()
+                case .top, .bottom: NSCursor.resizeUpDown.set()
+                default: NSCursor.crosshair.set()
+                }
+            }
+            return
+        }
         NSCursor.arrow.set()
+    }
+
+    // MARK: - Drawn Polygon / Shape Handles & Magnetic Arrow Anchors
+
+    private func strokeTightBounds(_ stroke: InkStroke) -> CGRect? {
+        guard let first = stroke.points.first else { return nil }
+        var minX = first.x, maxX = first.x
+        var minY = first.y, maxY = first.y
+        for p in stroke.points {
+            minX = min(minX, p.x); maxX = max(maxX, p.x)
+            minY = min(minY, p.y); maxY = max(maxY, p.y)
+        }
+        return CGRect(x: minX, y: minY, width: max(1, maxX - minX), height: max(1, maxY - minY))
+    }
+
+    private func strokeCentroid(_ stroke: InkStroke) -> CGPoint {
+        let count = stroke.uniqueVertexCount
+        guard count > 0 else { return .zero }
+        var sx = 0.0, sy = 0.0
+        for i in 0..<count {
+            sx += stroke.points[i].x
+            sy += stroke.points[i].y
+        }
+        return CGPoint(x: sx / Double(count), y: sy / Double(count))
+    }
+
+    private func strokeAnchors(for stroke: InkStroke) -> [(vertexIndex: Int?, anchor: ConnectionAnchor, point: CGPoint, normal: CGPoint)] {
+        guard stroke.points.count >= 2 else { return [] }
+        let center = strokeCentroid(stroke)
+        var result: [(vertexIndex: Int?, anchor: ConnectionAnchor, point: CGPoint, normal: CGPoint)] = []
+
+        if stroke.isEditablePolygon {
+            let uniqueCount = stroke.uniqueVertexCount
+            for i in 0..<uniqueCount {
+                let pt = CGPoint(x: stroke.points[i].x, y: stroke.points[i].y)
+                let dx = pt.x - center.x
+                let dy = pt.y - center.y
+                let len = max(hypot(dx, dy), 1.0)
+                result.append((vertexIndex: i, anchor: .auto, point: pt, normal: CGPoint(x: dx / len, y: dy / len)))
+            }
+            // Also provide magnetic midpoint anchors along each polygon edge
+            let edgeCount = stroke.hasSharedClosingPoint ? uniqueCount : max(0, uniqueCount - 1)
+            for i in 0..<edgeCount {
+                let a = stroke.points[i]
+                let b = stroke.points[(i + 1) % uniqueCount]
+                let mid = CGPoint(x: (a.x + b.x) / 2.0, y: (a.y + b.y) / 2.0)
+                let dx = mid.x - center.x
+                let dy = mid.y - center.y
+                let len = max(hypot(dx, dy), 1.0)
+                let anchor = nearestCardinalAnchor(dx: dx, dy: dy)
+                result.append((vertexIndex: nil, anchor: anchor, point: mid, normal: CGPoint(x: dx / len, y: dy / len)))
+            }
+            return result
+        }
+
+        // Smooth closed/freehand shapes (circles, ellipses, doodles): 8 cardinal/corner perimeter points
+        guard let box = strokeTightBounds(stroke) else { return [] }
+        let cardinals: [(ConnectionAnchor, CGPoint, CGPoint)] = [
+            (.top, CGPoint(x: box.midX, y: box.minY), CGPoint(x: 0, y: -1)),
+            (.right, CGPoint(x: box.maxX, y: box.midY), CGPoint(x: 1, y: 0)),
+            (.bottom, CGPoint(x: box.midX, y: box.maxY), CGPoint(x: 0, y: 1)),
+            (.left, CGPoint(x: box.minX, y: box.midY), CGPoint(x: -1, y: 0)),
+            (.topLeft, CGPoint(x: box.minX, y: box.minY), CGPoint(x: -0.707, y: -0.707)),
+            (.topRight, CGPoint(x: box.maxX, y: box.minY), CGPoint(x: 0.707, y: -0.707)),
+            (.bottomRight, CGPoint(x: box.maxX, y: box.maxY), CGPoint(x: 0.707, y: 0.707)),
+            (.bottomLeft, CGPoint(x: box.minX, y: box.maxY), CGPoint(x: -0.707, y: 0.707))
+        ]
+        for (anchor, boxPt, normal) in cardinals {
+            // Snap to the closest actual point on the stroke loop so circles/ellipses connect right on the curve
+            var bestPt = boxPt
+            var bestDist = CGFloat.greatestFiniteMagnitude
+            for pt in stroke.points {
+                let p = CGPoint(x: pt.x, y: pt.y)
+                let d = hypot(p.x - boxPt.x, p.y - boxPt.y)
+                if d < bestDist {
+                    bestDist = d
+                    bestPt = p
+                }
+            }
+            result.append((vertexIndex: nil, anchor: anchor, point: bestPt, normal: normal))
+        }
+        return result
+    }
+
+    private func nearestCardinalAnchor(dx: CGFloat, dy: CGFloat) -> ConnectionAnchor {
+        let angle = atan2(dy, dx) * 180.0 / .pi
+        switch angle {
+        case -22.5..<22.5: return .right
+        case 22.5..<67.5: return .bottomRight
+        case 67.5..<112.5: return .bottom
+        case 112.5..<157.5: return .bottomLeft
+        case -67.5..<(-22.5): return .topRight
+        case -112.5..<(-67.5): return .top
+        case -157.5..<(-112.5): return .topLeft
+        default: return .left
+        }
+    }
+
+    private func nearestStrokeAnchor(
+        for stroke: InkStroke,
+        to worldPt: CGPoint
+    ) -> (vertexIndex: Int?, anchor: ConnectionAnchor, point: CGPoint, normal: CGPoint) {
+        let anchors = strokeAnchors(for: stroke)
+        if let best = anchors.min(by: { hypot($0.point.x - worldPt.x, $0.point.y - worldPt.y) < hypot($1.point.x - worldPt.x, $1.point.y - worldPt.y) }) {
+            return best
+        }
+        let c = strokeCentroid(stroke)
+        return (nil, .auto, c, CGPoint(x: 1, y: 0))
+    }
+
+    private func resolveStrokeConnectionAnchor(
+        for stroke: InkStroke,
+        vertexIndex: Int?,
+        anchor: ConnectionAnchor,
+        toward target: CGPoint
+    ) -> (point: CGPoint, normal: CGPoint) {
+        let center = strokeCentroid(stroke)
+        if let vIdx = vertexIndex, vIdx >= 0 && vIdx < stroke.points.count {
+            let pt = CGPoint(x: stroke.points[vIdx].x, y: stroke.points[vIdx].y)
+            let dx = pt.x - center.x
+            let dy = pt.y - center.y
+            let len = max(hypot(dx, dy), 1.0)
+            return (pt, CGPoint(x: dx / len, y: dy / len))
+        }
+        let anchors = strokeAnchors(for: stroke)
+        if anchor != .auto, let exact = anchors.first(where: { $0.anchor == anchor && $0.vertexIndex == nil }) {
+            return (exact.point, exact.normal)
+        }
+        let nearest = nearestStrokeAnchor(for: stroke, to: target)
+        return (nearest.point, nearest.normal)
+    }
+
+    private func strokeHandleViewPositions(for stroke: InkStroke) -> [(StrokeHandleKind, CGPoint)] {
+        guard let box = strokeTightBounds(stroke) else { return [] }
+        let vp = controller.project.viewport
+        var result: [(StrokeHandleKind, CGPoint)] = []
+
+        if stroke.isEditablePolygon {
+            let uniqueCount = stroke.uniqueVertexCount
+            for i in 0..<uniqueCount {
+                let pt = CanvasMath.worldToView(CGPoint(x: stroke.points[i].x, y: stroke.points[i].y), viewport: vp)
+                result.append((.vertex(i), pt))
+            }
+            let edgeCount = stroke.hasSharedClosingPoint ? uniqueCount : max(0, uniqueCount - 1)
+            for i in 0..<edgeCount {
+                let a = stroke.points[i]
+                let b = stroke.points[(i + 1) % uniqueCount]
+                let mid = CanvasMath.worldToView(CGPoint(x: (a.x + b.x) / 2.0, y: (a.y + b.y) / 2.0), viewport: vp)
+                result.append((.edgeMidpoint(i), mid))
+            }
+        } else {
+            let boxPts: [(HandleKind, CGPoint)] = [
+                (.topLeft, CGPoint(x: box.minX, y: box.minY)),
+                (.topRight, CGPoint(x: box.maxX, y: box.minY)),
+                (.bottomLeft, CGPoint(x: box.minX, y: box.maxY)),
+                (.bottomRight, CGPoint(x: box.maxX, y: box.maxY)),
+                (.top, CGPoint(x: box.midX, y: box.minY)),
+                (.bottom, CGPoint(x: box.midX, y: box.maxY)),
+                (.left, CGPoint(x: box.minX, y: box.midY)),
+                (.right, CGPoint(x: box.maxX, y: box.midY))
+            ]
+            for (kind, pt) in boxPts {
+                result.append((.resize(kind), CanvasMath.worldToView(pt, viewport: vp)))
+            }
+        }
+
+        let topMidView = CanvasMath.worldToView(CGPoint(x: box.midX, y: box.minY), viewport: vp)
+        result.append((.rotate, CGPoint(x: topMidView.x, y: topMidView.y - 26.0)))
+        return result
+    }
+
+    private func hitTestSelectedStrokeHandle(atViewPoint viewPt: CGPoint) -> (InkStroke, StrokeHandleKind)? {
+        let selectedStrokes = controller.project.strokes
+            .filter { controller.selectedStrokeIDs.contains($0.id) }
+            .sorted { $0.zIndex > $1.zIndex }
+
+        let hitRadius: CGFloat = 14.0
+        for stroke in selectedStrokes {
+            let handles = strokeHandleViewPositions(for: stroke)
+            // Prioritize vertex corners and rotation knob first, then edge midpoints / resize handles
+            for (kind, pt) in handles {
+                if case .vertex = kind, hypot(viewPt.x - pt.x, viewPt.y - pt.y) <= hitRadius {
+                    return (stroke, kind)
+                }
+                if case .rotate = kind, hypot(viewPt.x - pt.x, viewPt.y - pt.y) <= hitRadius {
+                    return (stroke, kind)
+                }
+            }
+            for (kind, pt) in handles {
+                if case .resize = kind, hypot(viewPt.x - pt.x, viewPt.y - pt.y) <= hitRadius {
+                    return (stroke, kind)
+                }
+                if case .edgeMidpoint = kind, hypot(viewPt.x - pt.x, viewPt.y - pt.y) <= 11.0 {
+                    return (stroke, kind)
+                }
+            }
+        }
+        return nil
     }
 
     /// Click-through aware item hit-testing:
@@ -2974,28 +3479,54 @@ public final class InfiniteCanvasView: NSView, NSTextViewDelegate {
         return topFrame
     }
 
-    private func findMagneticSnap(atWorldPoint worldPt: CGPoint, excludingItemID: String?) -> SnapCandidate? {
+    private func findMagneticSnap(atWorldPoint worldPt: CGPoint, excludingItemID: String?, excludingStrokeID: String?) -> SnapCandidate? {
         let snapDistWorld: CGFloat = 24.0 / max(CGFloat(controller.project.viewport.zoom), 0.25)
         let visibleItems = controller.project.items
             .filter { !$0.isHidden && $0.id != excludingItemID }
             .sorted { $0.zIndex > $1.zIndex }
+        let eligibleStrokes = controller.project.strokes
+            .filter { $0.id != excludingStrokeID && $0.points.count >= 2 }
+            .sorted { $0.zIndex > $1.zIndex }
 
-        // First check explicit proximity to any cardinal edge anchor across items
+        // First check explicit proximity to any vertex/edge anchor across items AND drawn polygons/shapes
         var best: (candidate: SnapCandidate, dist: CGFloat)?
         for item in visibleItems {
             for entry in BoardLayoutEngine.edgeAnchors(for: item) {
                 let d = hypot(entry.point.x - worldPt.x, entry.point.y - worldPt.y)
                 if d <= snapDistWorld && (best == nil || d < best!.dist) {
-                    best = (SnapCandidate(itemID: item.id, anchor: entry.anchor, point: entry.point, normal: entry.normal), d)
+                    best = (SnapCandidate(itemID: item.id, strokeID: nil, strokeVertexIndex: nil, anchor: entry.anchor, point: entry.point, normal: entry.normal), d)
+                }
+            }
+        }
+        for stroke in eligibleStrokes {
+            for entry in strokeAnchors(for: stroke) {
+                let d = hypot(entry.point.x - worldPt.x, entry.point.y - worldPt.y)
+                if d <= snapDistWorld && (best == nil || d < best!.dist) {
+                    best = (SnapCandidate(itemID: nil, strokeID: stroke.id, strokeVertexIndex: entry.vertexIndex, anchor: entry.anchor, point: entry.point, normal: entry.normal), d)
                 }
             }
         }
         if let best { return best.candidate }
 
+        // If cursor is inside a drawn closed polygon/shape, snap to its nearest vertex/edge anchor
+        if let hitStroke = eligibleStrokes.first(where: { stroke in
+            guard stroke.points.count >= 3 else { return false }
+            let path = CGMutablePath()
+            path.move(to: CGPoint(x: stroke.points[0].x, y: stroke.points[0].y))
+            for p in stroke.points.dropFirst() {
+                path.addLine(to: CGPoint(x: p.x, y: p.y))
+            }
+            path.closeSubpath()
+            return path.contains(worldPt, using: .evenOdd)
+        }) {
+            let nearest = nearestStrokeAnchor(for: hitStroke, to: worldPt)
+            return SnapCandidate(itemID: nil, strokeID: hitStroke.id, strokeVertexIndex: nearest.vertexIndex, anchor: nearest.anchor, point: nearest.point, normal: nearest.normal)
+        }
+
         // If cursor is inside an item, snap to its nearest outer side anchor
         if let hit = visibleItems.first(where: { BoardLayoutEngine.contains(worldPoint: worldPt, in: $0) }) {
             let nearest = BoardLayoutEngine.nearestAnchor(for: hit, to: worldPt)
-            return SnapCandidate(itemID: hit.id, anchor: nearest.anchor, point: nearest.point, normal: nearest.normal)
+            return SnapCandidate(itemID: hit.id, strokeID: nil, strokeVertexIndex: nil, anchor: nearest.anchor, point: nearest.point, normal: nearest.normal)
         }
         return nil
     }
@@ -3046,7 +3577,8 @@ public final class InfiniteCanvasView: NSView, NSTextViewDelegate {
 
     private func strokeHit(atWorldPoint pt: CGPoint) -> InkStroke? {
         let threshold: CGFloat = 14.0 / max(CGFloat(controller.project.viewport.zoom), 0.25)
-        for stroke in controller.project.strokes.reversed() {
+        let orderedStrokes = controller.project.strokes.sorted { $0.zIndex > $1.zIndex }
+        for stroke in orderedStrokes {
             guard stroke.points.count >= 2 else { continue }
             for i in 1..<stroke.points.count {
                 let a = CGPoint(x: stroke.points[i - 1].x, y: stroke.points[i - 1].y)
@@ -3055,8 +3587,8 @@ public final class InfiniteCanvasView: NSView, NSTextViewDelegate {
                     return stroke
                 }
             }
-            // Allow clicking anywhere inside a filled closed hand-drawn shape
-            if stroke.fillColorHex != nil && stroke.fillOpacity > 0.05 && stroke.points.count >= 3 {
+            // Allow clicking anywhere inside a filled or labeled closed hand-drawn shape/polygon
+            if (stroke.fillColorHex != nil && stroke.fillOpacity > 0.05 || (stroke.isClosed && !stroke.label.isEmpty)) && stroke.points.count >= 3 {
                 let path = CGMutablePath()
                 path.move(to: CGPoint(x: stroke.points[0].x, y: stroke.points[0].y))
                 for p in stroke.points.dropFirst() {
@@ -3088,9 +3620,16 @@ public final class InfiniteCanvasView: NSView, NSTextViewDelegate {
         let endNormal: CGPoint
     }
 
-    private func resolvedConnectionGeometry(for conn: BoardConnection, itemsByID: [String: BoardItem]) -> ConnectionGeometry {
+    private func resolvedConnectionGeometry(
+        for conn: BoardConnection,
+        itemsByID: [String: BoardItem],
+        strokesByID: [String: InkStroke]? = nil
+    ) -> ConnectionGeometry {
         let fromItem = conn.fromItemID.flatMap { itemsByID[$0] }
         let toItem = conn.toItemID.flatMap { itemsByID[$0] }
+        let sMap = strokesByID ?? Dictionary(uniqueKeysWithValues: controller.project.strokes.map { ($0.id, $0) })
+        let fromStroke = conn.fromStrokeID.flatMap { sMap[$0] }
+        let toStroke = conn.toStrokeID.flatMap { sMap[$0] }
 
         let targetForFrom: CGPoint = {
             if let b = toItem {
@@ -3099,12 +3638,28 @@ public final class InfiniteCanvasView: NSView, NSTextViewDelegate {
                 }
                 return CGPoint(x: b.frame.midX, y: b.frame.midY)
             }
+            if let bs = toStroke {
+                return resolveStrokeConnectionAnchor(
+                    for: bs,
+                    vertexIndex: conn.toStrokeVertexIndex,
+                    anchor: conn.toAnchor,
+                    toward: strokeCentroid(bs)
+                ).point
+            }
             return CGPoint(x: conn.endX, y: conn.endY)
         }()
 
         let startAnchor: (point: CGPoint, normal: CGPoint) = {
             if let a = fromItem {
                 return BoardLayoutEngine.resolvedAnchor(for: a, anchor: conn.fromAnchor, towardPoint: targetForFrom)
+            }
+            if let aStroke = fromStroke {
+                return resolveStrokeConnectionAnchor(
+                    for: aStroke,
+                    vertexIndex: conn.fromStrokeVertexIndex,
+                    anchor: conn.fromAnchor,
+                    toward: targetForFrom
+                )
             }
             let p = CGPoint(x: conn.startX, y: conn.startY)
             let dx = targetForFrom.x - p.x
@@ -3116,6 +3671,14 @@ public final class InfiniteCanvasView: NSView, NSTextViewDelegate {
         let endAnchor: (point: CGPoint, normal: CGPoint) = {
             if let b = toItem {
                 return BoardLayoutEngine.resolvedAnchor(for: b, anchor: conn.toAnchor, towardPoint: startAnchor.point)
+            }
+            if let bStroke = toStroke {
+                return resolveStrokeConnectionAnchor(
+                    for: bStroke,
+                    vertexIndex: conn.toStrokeVertexIndex,
+                    anchor: conn.toAnchor,
+                    toward: startAnchor.point
+                )
             }
             let p = CGPoint(x: conn.endX, y: conn.endY)
             let dx = startAnchor.point.x - p.x
@@ -3199,38 +3762,48 @@ public final class InfiniteCanvasView: NSView, NSTextViewDelegate {
             drawGrid(in: bounds, viewport: vp, style: project.gridStyle, cg: cg)
         }
 
-        // 3. Board Items (drawn in their own rotated local world-space so text & borders scale cleanly)
-        let sortedItems = project.items.filter { !$0.isHidden }.sorted { $0.zIndex < $1.zIndex }
-        let itemsByID = Dictionary(uniqueKeysWithValues: sortedItems.map { ($0.id, $0) })
+        // 3. Unified Z-Order Pass: Board Items, Diagram Arrows, and Drawn Shapes/Strokes interleaved cleanly by zIndex
+        let visibleItems = project.items.filter { !$0.isHidden }
+        let itemsByID = Dictionary(uniqueKeysWithValues: visibleItems.map { ($0.id, $0) })
+        let connsByID = Dictionary(uniqueKeysWithValues: project.connections.map { ($0.id, $0) })
+        let strokesByID = Dictionary(uniqueKeysWithValues: project.strokes.map { ($0.id, $0) })
 
-        for item in sortedItems {
-            let aabbView = CanvasMath.worldRectToView(BoardLayoutEngine.worldAABB(of: item), viewport: vp)
-            guard aabbView.intersects(bounds.insetBy(dx: -50, dy: -50)) else { continue }
-            drawItem(item, viewport: vp, cg: cg)
+        for entry in controller.orderedLayerEntries {
+            switch entry.ref {
+            case .item(let id):
+                guard let item = itemsByID[id] else { continue }
+                let aabbView = CanvasMath.worldRectToView(BoardLayoutEngine.worldAABB(of: item), viewport: vp)
+                guard aabbView.intersects(bounds.insetBy(dx: -50, dy: -50)) else { continue }
+                drawItem(item, viewport: vp, cg: cg)
+
+            case .connection(let id):
+                guard let conn = connsByID[id] else { continue }
+                let geom = resolvedConnectionGeometry(for: conn, itemsByID: itemsByID, strokesByID: strokesByID)
+                let isSelected = controller.selectedConnectionIDs.contains(conn.id)
+                drawArrow(geom: geom, conn: conn, viewport: vp, isSelected: isSelected, cg: cg)
+
+            case .stroke(let id):
+                guard let stroke = strokesByID[id] else { continue }
+                let isSelected = controller.selectedStrokeIDs.contains(stroke.id)
+                drawInkStroke(stroke, viewport: vp, isSelected: isSelected, cg: cg)
+            }
         }
 
-        // 4. Diagram Arrows / Connections (Edge-snapped Curved, Straight, or Elbow)
-        for conn in project.connections {
-            let geom = resolvedConnectionGeometry(for: conn, itemsByID: itemsByID)
-            let isSelected = controller.selectedConnectionIDs.contains(conn.id)
-            drawArrow(geom: geom, conn: conn, viewport: vp, isSelected: isSelected, cg: cg)
-        }
-
-        // 5. Pressure-Sensitive Ink Strokes
-        for stroke in project.strokes {
-            let isSelected = controller.selectedStrokeIDs.contains(stroke.id)
-            drawInkStroke(stroke, viewport: vp, isSelected: isSelected, cg: cg)
-        }
-
-        // 6. Screen-Space Selection Handles & Magnetic Edge Snap Anchors
-        for item in sortedItems where controller.selectedItemIDs.contains(item.id) {
+        // 4. Screen-Space Selection Handles (Items + Polygon Vertices/Resize/Rotate for Strokes) & Magnetic Anchors
+        for item in visibleItems where controller.selectedItemIDs.contains(item.id) {
             drawSelectionHandles(for: item, cg: cg)
+        }
+        for stroke in project.strokes where controller.selectedStrokeIDs.contains(stroke.id) {
+            drawStrokeSelectionHandles(for: stroke, cg: cg)
         }
         if let snapItemID = hoveredSnapItemID, let item = itemsByID[snapItemID] {
             drawMagneticAnchors(for: item, activeSnap: activeArrowSnap, viewport: vp, cg: cg)
         }
+        if let snapStrokeID = hoveredSnapStrokeID, let stroke = strokesByID[snapStrokeID] {
+            drawMagneticStrokeAnchors(for: stroke, activeSnap: activeArrowSnap, viewport: vp, cg: cg)
+        }
 
-        // 7. Active Drag Previews + Lazy Mouse Guide + Eraser Ring
+        // 5. Active Drag Previews + Lazy Mouse Guide + Eraser Ring
         switch dragMode {
         case .drawingInk(let points, let cursorWorld, _, let isClosedShape):
             let preview = InkStroke(
@@ -3239,7 +3812,11 @@ public final class InfiniteCanvasView: NSView, NSTextViewDelegate {
                 baseWidth: controller.activeStrokeWidth,
                 brushKind: controller.activeBrushKind,
                 strokeOpacity: controller.activeBrushOpacity,
-                isClosed: isClosedShape
+                isClosed: isClosedShape,
+                sketchStyle: controller.activeSketchStyle,
+                sketchIntensity: controller.activeSketchIntensity,
+                borderStyle: controller.activeBorderStyle,
+                dashSpacing: controller.activeDashSpacing
             )
             drawInkStroke(preview, viewport: vp, isSelected: false, cg: cg)
             if controller.preferences.lazyMouseEnabled, let nib = points.last {
@@ -3258,10 +3835,14 @@ public final class InfiniteCanvasView: NSView, NSTextViewDelegate {
                 cg.strokeEllipse(in: CGRect(x: curView.x - lazyR, y: curView.y - lazyR, width: lazyR * 2, height: lazyR * 2))
                 cg.restoreGState()
             }
-        case .drawingArrow(let fromID, let fromAnchor, let startW, let curW):
+        case .drawingArrow(let fromID, let fromStrokeID, let fromStrokeVertexIndex, let fromAnchor, let startW, let curW):
             let temp = BoardConnection(
                 fromItemID: fromID,
                 toItemID: activeArrowSnap?.itemID,
+                fromStrokeID: fromStrokeID,
+                toStrokeID: activeArrowSnap?.strokeID,
+                fromStrokeVertexIndex: fromStrokeVertexIndex,
+                toStrokeVertexIndex: activeArrowSnap?.strokeVertexIndex,
                 fromAnchor: fromAnchor,
                 toAnchor: activeArrowSnap?.anchor ?? .auto,
                 startX: Double(startW.x),
@@ -3272,10 +3853,12 @@ public final class InfiniteCanvasView: NSView, NSTextViewDelegate {
                 lineWidth: max(1.5, min(controller.activeStrokeWidth, 12.0)),
                 style: controller.activeConnectionStyle,
                 curveStyle: controller.activeConnectionCurve,
+                sketchStyle: controller.activeSketchStyle,
+                sketchIntensity: controller.activeSketchIntensity,
                 startHead: controller.activeStartHead,
                 endHead: controller.activeEndHead
             )
-            let geom = resolvedConnectionGeometry(for: temp, itemsByID: itemsByID)
+            let geom = resolvedConnectionGeometry(for: temp, itemsByID: itemsByID, strokesByID: strokesByID)
             drawArrow(geom: geom, conn: temp, viewport: vp, isSelected: false, cg: cg)
         case .creatingBox(_, let startW, let curW):
             let vr = CanvasMath.worldRectToView(normalizedRect(from: startW, to: curW), viewport: vp)
@@ -3883,6 +4466,103 @@ public final class InfiniteCanvasView: NSView, NSTextViewDelegate {
             let p = NSBezierPath(ovalIn: rect)
             p.lineWidth = isHot ? 2.2 : 1.4
             p.stroke()
+        }
+    }
+
+    private func drawMagneticStrokeAnchors(for stroke: InkStroke, activeSnap: SnapCandidate?, viewport: CanvasViewport, cg: CGContext) {
+        let anchors = strokeAnchors(for: stroke)
+        let accent = AxolotlPalette.nsColor(fromHex: "#F48FB1")
+        for entry in anchors {
+            let vPt = CanvasMath.worldToView(entry.point, viewport: viewport)
+            let isHot: Bool = {
+                guard activeSnap?.strokeID == stroke.id else { return false }
+                if let sv = entry.vertexIndex { return activeSnap?.strokeVertexIndex == sv }
+                return activeSnap?.strokeVertexIndex == nil && activeSnap?.anchor == entry.anchor
+            }()
+            let isVertex = (entry.vertexIndex != nil)
+            let r: CGFloat = isHot ? 13.0 : (isVertex ? 9.5 : 7.5)
+            let rect = CGRect(x: vPt.x - r / 2, y: vPt.y - r / 2, width: r, height: r)
+            (isHot ? accent : NSColor.white.withAlphaComponent(isVertex ? 0.95 : 0.78)).setFill()
+            NSBezierPath(ovalIn: rect).fill()
+            (isHot ? NSColor.white : accent).setStroke()
+            let p = NSBezierPath(ovalIn: rect)
+            p.lineWidth = isHot ? 2.2 : 1.4
+            p.stroke()
+        }
+    }
+
+    private func drawStrokeSelectionHandles(for stroke: InkStroke, cg: CGContext) {
+        guard let box = strokeTightBounds(stroke) else { return }
+        let vp = controller.project.viewport
+        let accent = AxolotlPalette.nsColor(fromHex: stroke.colorHex)
+        let handles = strokeHandleViewPositions(for: stroke)
+
+        // Subtle dashed bounding frame for non-polygon strokes (circles/ellipses/freehand)
+        if !stroke.isEditablePolygon {
+            let vr = CanvasMath.worldRectToView(box, viewport: vp)
+            cg.saveGState()
+            cg.setStrokeColor(accent.withAlphaComponent(0.55).cgColor)
+            cg.setLineWidth(1.0)
+            cg.setLineDash(phase: 0, lengths: [4, 3])
+            cg.stroke(vr)
+            cg.restoreGState()
+        }
+
+        // Rotation stem from top center to rotation knob
+        let topMidView = CanvasMath.worldToView(CGPoint(x: box.midX, y: box.minY), viewport: vp)
+        if let rotPt = handles.first(where: { $0.0 == .rotate })?.1 {
+            cg.saveGState()
+            cg.setStrokeColor(accent.withAlphaComponent(0.85).cgColor)
+            cg.setLineWidth(1.4)
+            cg.move(to: topMidView)
+            cg.addLine(to: rotPt)
+            cg.strokePath()
+            cg.restoreGState()
+        }
+
+        for (kind, pt) in handles {
+            switch kind {
+            case .vertex:
+                let sz: CGFloat = 10.5
+                let r = CGRect(x: pt.x - sz / 2, y: pt.y - sz / 2, width: sz, height: sz)
+                NSColor.white.setFill()
+                NSBezierPath(ovalIn: r).fill()
+                accent.setStroke()
+                let p = NSBezierPath(ovalIn: r)
+                p.lineWidth = 1.9
+                p.stroke()
+
+            case .edgeMidpoint:
+                let sz: CGFloat = 7.0
+                let r = CGRect(x: pt.x - sz / 2, y: pt.y - sz / 2, width: sz, height: sz)
+                NSColor.white.withAlphaComponent(0.82).setFill()
+                NSBezierPath(roundedRect: r, xRadius: 2.0, yRadius: 2.0).fill()
+                accent.withAlphaComponent(0.9).setStroke()
+                let p = NSBezierPath(roundedRect: r, xRadius: 2.0, yRadius: 2.0)
+                p.lineWidth = 1.2
+                p.stroke()
+
+            case .resize(let h):
+                let isCorner = (h == .topLeft || h == .topRight || h == .bottomLeft || h == .bottomRight)
+                let sz: CGFloat = isCorner ? 10.0 : 7.5
+                let r = CGRect(x: pt.x - sz / 2, y: pt.y - sz / 2, width: sz, height: sz)
+                NSColor.white.withAlphaComponent(0.94).setFill()
+                let path = isCorner ? NSBezierPath(ovalIn: r) : NSBezierPath(roundedRect: r, xRadius: 2.5, yRadius: 2.5)
+                path.fill()
+                accent.setStroke()
+                path.lineWidth = isCorner ? 1.8 : 1.4
+                path.stroke()
+
+            case .rotate:
+                let sz: CGFloat = 13.0
+                let r = CGRect(x: pt.x - sz / 2, y: pt.y - sz / 2, width: sz, height: sz)
+                accent.setFill()
+                NSBezierPath(ovalIn: r).fill()
+                NSColor.white.setStroke()
+                let p = NSBezierPath(ovalIn: r)
+                p.lineWidth = 1.6
+                p.stroke()
+            }
         }
     }
 

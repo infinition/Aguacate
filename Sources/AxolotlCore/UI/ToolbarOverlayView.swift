@@ -779,12 +779,12 @@ public struct LayersPanelHUD: View {
     }
 
     public var body: some View {
-        let sortedItems = controller.project.items.sorted { $0.zIndex > $1.zIndex }
+        let sortedEntries = controller.orderedLayerEntries.reversed()
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
                 Text(l10n.t("layers.title"))
                     .font(.system(size: 12, weight: .semibold))
-                Text("\(sortedItems.count)")
+                Text("\(sortedEntries.count)")
                     .font(.system(size: 10, weight: .medium).monospacedDigit())
                     .foregroundStyle(.secondary)
                 Spacer()
@@ -828,7 +828,7 @@ public struct LayersPanelHUD: View {
 
             Divider().opacity(0.25)
 
-            if sortedItems.isEmpty {
+            if sortedEntries.isEmpty {
                 Text(l10n.t("layers.empty"))
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
@@ -836,8 +836,8 @@ public struct LayersPanelHUD: View {
             } else {
                 ScrollView {
                     VStack(spacing: 3) {
-                        ForEach(sortedItems) { item in
-                            layerRow(item)
+                        ForEach(Array(sortedEntries)) { entry in
+                            layerEntryRow(entry)
                         }
                     }
                 }
@@ -851,32 +851,32 @@ public struct LayersPanelHUD: View {
         .shadow(color: Color.black.opacity(0.28), radius: 12, y: 4)
     }
 
-    private func layerRow(_ item: BoardItem) -> some View {
-        let isSelected = controller.selectedItemIDs.contains(item.id)
-        let grid = item.gridMetadata(cellSize: controller.project.gridCellSize)
+    private func layerEntryRow(_ entry: BoardController.CanvasLayerEntry) -> some View {
+        let isSelected: Bool = switch entry.ref {
+        case .item(let id): controller.selectedItemIDs.contains(id)
+        case .connection(let id): controller.selectedConnectionIDs.contains(id)
+        case .stroke(let id): controller.selectedStrokeIDs.contains(id)
+        }
         return HStack(spacing: 5) {
             Button {
-                controller.selectedItemIDs = controller.expandedGroupIDs(for: item.id)
-                controller.selectedConnectionIDs.removeAll()
-                controller.selectedStrokeIDs.removeAll()
-                controller.onCanvasNeedsRedraw?()
+                controller.selectLayerEntry(ref: entry.ref)
             } label: {
                 HStack(spacing: 6) {
-                    Image(systemName: iconName(for: item.kind))
+                    Image(systemName: entry.iconName)
                         .font(.system(size: 10.5))
-                        .foregroundStyle(Color(nsColor: AxolotlPalette.nsColor(fromHex: item.strokeColorHex)))
+                        .foregroundStyle(Color(nsColor: AxolotlPalette.nsColor(fromHex: entry.accentHex)))
                         .frame(width: 14)
 
                     VStack(alignment: .leading, spacing: 1) {
-                        Text(item.title.isEmpty ? item.kind.rawValue.capitalized : item.title)
+                        Text(entry.title)
                             .font(.system(size: 11, weight: isSelected ? .semibold : .regular))
                             .lineLimit(1)
-                            .opacity(item.isHidden ? 0.45 : 1.0)
+                            .opacity(entry.isHidden ? 0.45 : 1.0)
                         HStack(spacing: 4) {
-                            Text(grid.cell)
+                            Text(entry.subtitle)
                                 .font(.system(size: 9).monospaced())
                                 .foregroundStyle(.secondary)
-                            if let gName = item.groupName, !gName.isEmpty {
+                            if let gName = entry.groupName, !gName.isEmpty {
                                 Text(gName)
                                     .font(.system(size: 8.5, weight: .medium))
                                     .foregroundStyle(Color.pink)
@@ -891,7 +891,7 @@ public struct LayersPanelHUD: View {
             .buttonStyle(.plain)
 
             Button {
-                controller.moveItemLayer(id: item.id, up: true)
+                controller.moveLayerEntry(ref: entry.ref, up: true)
             } label: {
                 Image(systemName: "chevron.up")
                     .font(.system(size: 9, weight: .semibold))
@@ -902,7 +902,7 @@ public struct LayersPanelHUD: View {
             .buttonStyle(.plain)
 
             Button {
-                controller.moveItemLayer(id: item.id, up: false)
+                controller.moveLayerEntry(ref: entry.ref, up: false)
             } label: {
                 Image(systemName: "chevron.down")
                     .font(.system(size: 9, weight: .semibold))
@@ -912,27 +912,29 @@ public struct LayersPanelHUD: View {
             }
             .buttonStyle(.plain)
 
-            Button {
-                controller.toggleItemHidden(id: item.id)
-            } label: {
-                Image(systemName: item.isHidden ? "eye.slash" : "eye")
-                    .font(.system(size: 10))
-                    .foregroundStyle(item.isHidden ? Color.secondary : Color.primary.opacity(0.75))
-                    .frame(width: 18, height: 18)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
+            if case .item(let itemID) = entry.ref {
+                Button {
+                    controller.toggleItemHidden(id: itemID)
+                } label: {
+                    Image(systemName: entry.isHidden ? "eye.slash" : "eye")
+                        .font(.system(size: 10))
+                        .foregroundStyle(entry.isHidden ? Color.secondary : Color.primary.opacity(0.75))
+                        .frame(width: 18, height: 18)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
 
-            Button {
-                controller.toggleItemLocked(id: item.id)
-            } label: {
-                Image(systemName: item.isLocked ? "lock.fill" : "lock.open")
-                    .font(.system(size: 9.5))
-                    .foregroundStyle(item.isLocked ? Color.pink : Color.secondary.opacity(0.65))
-                    .frame(width: 18, height: 18)
-                    .contentShape(Rectangle())
+                Button {
+                    controller.toggleItemLocked(id: itemID)
+                } label: {
+                    Image(systemName: entry.isLocked ? "lock.fill" : "lock.open")
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(entry.isLocked ? Color.pink : Color.secondary.opacity(0.65))
+                        .frame(width: 18, height: 18)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
             }
-            .buttonStyle(.plain)
         }
         .padding(.horizontal, 6)
         .padding(.vertical, 4)
@@ -2175,8 +2177,8 @@ public struct SelectionInspectorHUD: View {
             }
         }
 
-        // 4. Modern Animated Z-Order Depth Slider (Back <-> Front)
-        if !controller.selectedItemIDs.isEmpty && controller.visibleLayerCount >= 2 {
+        // 4. Modern Animated Z-Order Depth Slider (Back <-> Front for ALL elements: items, drawn shapes & arrows)
+        if controller.hasSelection && controller.visibleLayerCount >= 2 {
             Divider().frame(height: 16).opacity(0.3)
             let maxRank = max(1, controller.visibleLayerCount - 1)
             let currentRank = min(max(controller.selectionLayerRank, 0), maxRank)
@@ -3178,6 +3180,38 @@ public struct QuickEditorHUD: View {
             ))
 
             HStack {
+                Button { controller.sendSelectionToBack() } label: {
+                    Image(systemName: "square.2.layers.3d.bottom.filled")
+                        .font(.system(size: 10.5))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+                .help(l10n.t("ctx.send_back"))
+
+                Button { controller.sendSelectionBackward() } label: {
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 10))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+                .help(l10n.t("ctx.send_backward"))
+
+                Button { controller.bringSelectionForward() } label: {
+                    Image(systemName: "chevron.up")
+                        .font(.system(size: 10))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+                .help(l10n.t("ctx.bring_forward"))
+
+                Button { controller.bringSelectionToFront() } label: {
+                    Image(systemName: "square.2.layers.3d.top.filled")
+                        .font(.system(size: 10.5))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+                .help(l10n.t("ctx.bring_front"))
+
                 Spacer()
                 Button(role: .destructive) {
                     controller.closeQuickEditor()
@@ -3355,6 +3389,38 @@ public struct QuickEditorHUD: View {
             }
 
             HStack {
+                Button { controller.sendSelectionToBack() } label: {
+                    Image(systemName: "square.2.layers.3d.bottom.filled")
+                        .font(.system(size: 10.5))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+                .help(l10n.t("ctx.send_back"))
+
+                Button { controller.sendSelectionBackward() } label: {
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 10))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+                .help(l10n.t("ctx.send_backward"))
+
+                Button { controller.bringSelectionForward() } label: {
+                    Image(systemName: "chevron.up")
+                        .font(.system(size: 10))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+                .help(l10n.t("ctx.bring_forward"))
+
+                Button { controller.bringSelectionToFront() } label: {
+                    Image(systemName: "square.2.layers.3d.top.filled")
+                        .font(.system(size: 10.5))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+                .help(l10n.t("ctx.bring_front"))
+
                 Spacer()
                 Button(role: .destructive) {
                     controller.closeQuickEditor()

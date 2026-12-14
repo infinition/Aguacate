@@ -356,8 +356,13 @@ public struct BoardConnection: Codable, Identifiable, Equatable, Sendable {
     public let id: String
     public var fromItemID: String?
     public var toItemID: String?
+    public var fromStrokeID: String?
+    public var toStrokeID: String?
+    public var fromStrokeVertexIndex: Int?
+    public var toStrokeVertexIndex: Int?
     public var fromAnchor: ConnectionAnchor
     public var toAnchor: ConnectionAnchor
+    public var zIndex: Int
     public var startX: Double
     public var startY: Double
     public var endX: Double
@@ -382,8 +387,13 @@ public struct BoardConnection: Codable, Identifiable, Equatable, Sendable {
         id: String = UUID().uuidString,
         fromItemID: String? = nil,
         toItemID: String? = nil,
+        fromStrokeID: String? = nil,
+        toStrokeID: String? = nil,
+        fromStrokeVertexIndex: Int? = nil,
+        toStrokeVertexIndex: Int? = nil,
         fromAnchor: ConnectionAnchor = .auto,
         toAnchor: ConnectionAnchor = .auto,
+        zIndex: Int = 0,
         startX: Double = 0,
         startY: Double = 0,
         endX: Double = 120,
@@ -407,8 +417,13 @@ public struct BoardConnection: Codable, Identifiable, Equatable, Sendable {
         self.id = id
         self.fromItemID = fromItemID
         self.toItemID = toItemID
+        self.fromStrokeID = fromStrokeID
+        self.toStrokeID = toStrokeID
+        self.fromStrokeVertexIndex = fromStrokeVertexIndex
+        self.toStrokeVertexIndex = toStrokeVertexIndex
         self.fromAnchor = fromAnchor
         self.toAnchor = toAnchor
+        self.zIndex = zIndex
         self.startX = startX
         self.startY = startY
         self.endX = endX
@@ -433,7 +448,7 @@ public struct BoardConnection: Codable, Identifiable, Equatable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, fromItemID, toItemID, fromAnchor, toAnchor
+        case id, fromItemID, toItemID, fromStrokeID, toStrokeID, fromStrokeVertexIndex, toStrokeVertexIndex, fromAnchor, toAnchor, zIndex
         case startX, startY, endX, endY, colorHex, lineWidth
         case style, dashSpacing, curveStyle, sketchStyle, sketchIntensity, label, labelFontSize, labelColorHex, labelPlacement
         case hasEndArrow, hasStartArrow, startHead, endHead
@@ -444,8 +459,13 @@ public struct BoardConnection: Codable, Identifiable, Equatable, Sendable {
         id = try c.decode(String.self, forKey: .id)
         fromItemID = try c.decodeIfPresent(String.self, forKey: .fromItemID)
         toItemID = try c.decodeIfPresent(String.self, forKey: .toItemID)
+        fromStrokeID = try c.decodeIfPresent(String.self, forKey: .fromStrokeID)
+        toStrokeID = try c.decodeIfPresent(String.self, forKey: .toStrokeID)
+        fromStrokeVertexIndex = try c.decodeIfPresent(Int.self, forKey: .fromStrokeVertexIndex)
+        toStrokeVertexIndex = try c.decodeIfPresent(Int.self, forKey: .toStrokeVertexIndex)
         fromAnchor = try c.decodeIfPresent(ConnectionAnchor.self, forKey: .fromAnchor) ?? .auto
         toAnchor = try c.decodeIfPresent(ConnectionAnchor.self, forKey: .toAnchor) ?? .auto
+        zIndex = try c.decodeIfPresent(Int.self, forKey: .zIndex) ?? 0
         startX = try c.decodeIfPresent(Double.self, forKey: .startX) ?? 0
         startY = try c.decodeIfPresent(Double.self, forKey: .startY) ?? 0
         endX = try c.decodeIfPresent(Double.self, forKey: .endX) ?? 120
@@ -488,6 +508,7 @@ public struct InkPoint: Codable, Equatable, Sendable {
 public struct InkStroke: Codable, Identifiable, Equatable, Sendable {
     public let id: String
     public var points: [InkPoint]
+    public var zIndex: Int
     public var colorHex: String
     public var baseWidth: Double
     public var brushKind: InkBrushKind
@@ -506,6 +527,7 @@ public struct InkStroke: Codable, Identifiable, Equatable, Sendable {
     public init(
         id: String = UUID().uuidString,
         points: [InkPoint],
+        zIndex: Int = 0,
         colorHex: String = "#F48FB1",
         baseWidth: Double = 3.5,
         brushKind: InkBrushKind = .monoline,
@@ -523,6 +545,7 @@ public struct InkStroke: Codable, Identifiable, Equatable, Sendable {
     ) {
         self.id = id
         self.points = points
+        self.zIndex = zIndex
         self.colorHex = colorHex
         self.baseWidth = max(1.0, min(baseWidth, 40.0))
         self.brushKind = brushKind
@@ -540,7 +563,7 @@ public struct InkStroke: Codable, Identifiable, Equatable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, points, colorHex, baseWidth, brushKind, strokeOpacity, isClosed, fillColorHex, fillOpacity
+        case id, points, zIndex, colorHex, baseWidth, brushKind, strokeOpacity, isClosed, fillColorHex, fillOpacity
         case sketchStyle, sketchIntensity, borderStyle, dashSpacing, label, labelFontSize, labelColorHex
     }
 
@@ -548,6 +571,7 @@ public struct InkStroke: Codable, Identifiable, Equatable, Sendable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(String.self, forKey: .id)
         points = try c.decode([InkPoint].self, forKey: .points)
+        zIndex = try c.decodeIfPresent(Int.self, forKey: .zIndex) ?? 0
         colorHex = try c.decodeIfPresent(String.self, forKey: .colorHex) ?? "#F48FB1"
         baseWidth = max(1.0, min(try c.decodeIfPresent(Double.self, forKey: .baseWidth) ?? 3.5, 40.0))
         brushKind = try c.decodeIfPresent(InkBrushKind.self, forKey: .brushKind) ?? .monoline
@@ -562,6 +586,23 @@ public struct InkStroke: Codable, Identifiable, Equatable, Sendable {
         label = try c.decodeIfPresent(String.self, forKey: .label) ?? ""
         labelFontSize = min(max(try c.decodeIfPresent(Double.self, forKey: .labelFontSize) ?? 14.0, 8.0), 96.0)
         labelColorHex = try c.decodeIfPresent(String.self, forKey: .labelColorHex)
+    }
+
+    /// True when the closing point duplicates the opening point (closed polygon loop).
+    public var hasSharedClosingPoint: Bool {
+        guard isClosed, points.count >= 4, let first = points.first, let last = points.last else { return false }
+        return hypot(last.x - first.x, last.y - first.y) <= 3.0
+    }
+
+    /// Number of unique editable vertices (excluding duplicate closing point on closed polygons).
+    public var uniqueVertexCount: Int {
+        hasSharedClosingPoint ? (points.count - 1) : points.count
+    }
+
+    /// True for geometric lines and polygons (2..12 corners) whose vertices can be individually grabbed and deformed.
+    public var isEditablePolygon: Bool {
+        let n = uniqueVertexCount
+        return n >= 2 && n <= 12
     }
 }
 

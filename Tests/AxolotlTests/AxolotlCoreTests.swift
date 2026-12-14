@@ -533,4 +533,64 @@ final class AxolotlCoreTests: XCTestCase {
         XCTAssertEqual(saved.labelColorHex, "#FFE082")
         XCTAssertEqual(saved.labelFontSize, 18.0, accuracy: 0.01)
     }
+
+    @MainActor
+    func testUnifiedLayerOrderingAndStrokeVertexArrowSnapping() throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("AxolotlUnifiedZ-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let store = ProjectStore(rootDirectory: tempDir)
+        let bc = BoardController(store: store)
+        let photo = bc.addItem(BoardItem(kind: .shape, x: 0, y: 0, width: 200, height: 140, title: "Card"))
+        let poly = InkStroke(
+            points: [
+                InkPoint(x: 50, y: 50),
+                InkPoint(x: 200, y: 50),
+                InkPoint(x: 125, y: 180),
+                InkPoint(x: 50, y: 50)
+            ],
+            isClosed: true
+        )
+        XCTAssertTrue(poly.isEditablePolygon)
+        XCTAssertEqual(poly.uniqueVertexCount, 3)
+        bc.addStroke(poly)
+
+        // Initially the newly drawn polygon sits in front of the shape item
+        let initialPolyZ = try XCTUnwrap(bc.project.strokes.first?.zIndex)
+        let initialItemZ = try XCTUnwrap(bc.project.items.first(where: { $0.id == photo.id })?.zIndex)
+        XCTAssertGreaterThan(initialPolyZ, initialItemZ)
+
+        // Send drawn polygon behind the item
+        bc.selectedStrokeIDs = [poly.id]
+        bc.selectedItemIDs.removeAll()
+        bc.sendSelectionToBack()
+        let backPolyZ = try XCTUnwrap(bc.project.strokes.first?.zIndex)
+        let afterItemZ = try XCTUnwrap(bc.project.items.first(where: { $0.id == photo.id })?.zIndex)
+        XCTAssertLessThan(backPolyZ, afterItemZ)
+        XCTAssertEqual(bc.selectionLayerRank, 0)
+
+        // Bring polygon back to front via animated depth rank slider API
+        bc.setSelectionLayerRank(bc.visibleLayerCount - 1, recordUndo: true)
+        let frontPolyZ = try XCTUnwrap(bc.project.strokes.first?.zIndex)
+        let finalItemZ = try XCTUnwrap(bc.project.items.first(where: { $0.id == photo.id })?.zIndex)
+        XCTAssertGreaterThan(frontPolyZ, finalItemZ)
+
+        // Connect an arrow directly from vertex #1 of the drawn polygon to the card
+        let arrow = BoardConnection(
+            toItemID: photo.id,
+            fromStrokeID: poly.id,
+            fromStrokeVertexIndex: 1,
+            fromAnchor: .auto,
+            toAnchor: .left
+        )
+        bc.addConnection(arrow)
+        bc.flushPendingSave()
+
+        let reloaded = try XCTUnwrap(store.loadProject(id: bc.project.id))
+        let savedConn = try XCTUnwrap(reloaded.connections.first(where: { $0.id == arrow.id }))
+        XCTAssertEqual(savedConn.fromStrokeID, poly.id)
+        XCTAssertEqual(savedConn.fromStrokeVertexIndex, 1)
+        XCTAssertEqual(savedConn.toItemID, photo.id)
+    }
 }

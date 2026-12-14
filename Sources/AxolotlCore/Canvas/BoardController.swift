@@ -621,6 +621,10 @@ public final class BoardController: ObservableObject {
             let c = project.connections[idx]
             project.connections[idx].fromItemID = c.toItemID
             project.connections[idx].toItemID = c.fromItemID
+            project.connections[idx].fromStrokeID = c.toStrokeID
+            project.connections[idx].toStrokeID = c.fromStrokeID
+            project.connections[idx].fromStrokeVertexIndex = c.toStrokeVertexIndex
+            project.connections[idx].toStrokeVertexIndex = c.fromStrokeVertexIndex
             project.connections[idx].fromAnchor = c.toAnchor
             project.connections[idx].toAnchor = c.fromAnchor
             project.connections[idx].startX = c.endX
@@ -760,44 +764,165 @@ public final class BoardController: ObservableObject {
         onCanvasNeedsRedraw?()
     }
 
-    /// Returns the 0-based Z-order rank (0 = furthest back, count-1 = frontmost) of the primary selected item.
+    public enum CanvasLayerRef: Hashable, Sendable {
+        case item(String)
+        case connection(String)
+        case stroke(String)
+    }
+
+    public struct CanvasLayerEntry: Identifiable, Equatable {
+        public let ref: CanvasLayerRef
+        public let zIndex: Int
+        public let tieOrder: Int
+        public let title: String
+        public let subtitle: String
+        public let iconName: String
+        public let accentHex: String
+        public let isHidden: Bool
+        public let isLocked: Bool
+        public let groupName: String?
+
+        public var id: String {
+            switch ref {
+            case .item(let id): return "item:\(id)"
+            case .connection(let id): return "conn:\(id)"
+            case .stroke(let id): return "stroke:\(id)"
+            }
+        }
+    }
+
+    private func isLayerRefSelected(_ ref: CanvasLayerRef) -> Bool {
+        switch ref {
+        case .item(let id): return selectedItemIDs.contains(id)
+        case .connection(let id): return selectedConnectionIDs.contains(id)
+        case .stroke(let id): return selectedStrokeIDs.contains(id)
+        }
+    }
+
+    private func effectiveZIndex(forConnection conn: BoardConnection, fallbackBase: Int, index: Int) -> Int {
+        conn.zIndex != 0 ? conn.zIndex : (fallbackBase + index + 1)
+    }
+
+    private func effectiveZIndex(forStroke stroke: InkStroke, fallbackBase: Int, index: Int) -> Int {
+        stroke.zIndex != 0 ? stroke.zIndex : (fallbackBase + project.connections.count + index + 1)
+    }
+
+    /// Unified Z-ordered list of ALL canvas elements (items, arrows, and drawn shapes/strokes) from back to front.
+    public var orderedLayerEntries: [CanvasLayerEntry] {
+        let maxItemZ = project.items.map(\.zIndex).max() ?? 0
+        var entries: [CanvasLayerEntry] = []
+        entries.reserveCapacity(project.items.count + project.connections.count + project.strokes.count)
+
+        for item in project.items {
+            let grid = item.gridMetadata(cellSize: project.gridCellSize)
+            entries.append(CanvasLayerEntry(
+                ref: .item(item.id),
+                zIndex: item.zIndex,
+                tieOrder: 0,
+                title: item.title.isEmpty ? item.kind.rawValue.capitalized : item.title,
+                subtitle: grid.cell,
+                iconName: Self.iconName(for: item.kind),
+                accentHex: item.strokeColorHex,
+                isHidden: item.isHidden,
+                isLocked: item.isLocked,
+                groupName: item.groupName
+            ))
+        }
+        for (idx, conn) in project.connections.enumerated() {
+            let z = effectiveZIndex(forConnection: conn, fallbackBase: maxItemZ, index: idx)
+            entries.append(CanvasLayerEntry(
+                ref: .connection(conn.id),
+                zIndex: z,
+                tieOrder: 1,
+                title: conn.label.isEmpty ? L10n.shared.t("qedit.arrow_title") : conn.label,
+                subtitle: "Arrow",
+                iconName: "arrow.up.right",
+                accentHex: conn.colorHex,
+                isHidden: false,
+                isLocked: false,
+                groupName: nil
+            ))
+        }
+        for (idx, stroke) in project.strokes.enumerated() {
+            let z = effectiveZIndex(forStroke: stroke, fallbackBase: maxItemZ, index: idx)
+            let fallbackTitle = stroke.isClosed ? L10n.shared.t("qedit.stroke_title") : L10n.shared.t("tool.pen")
+            entries.append(CanvasLayerEntry(
+                ref: .stroke(stroke.id),
+                zIndex: z,
+                tieOrder: 2,
+                title: stroke.label.isEmpty ? fallbackTitle : stroke.label,
+                subtitle: stroke.isEditablePolygon ? "\(stroke.uniqueVertexCount) pts" : stroke.brushKind.rawValue.capitalized,
+                iconName: stroke.isClosed ? "pentagon" : "scribble",
+                accentHex: stroke.colorHex,
+                isHidden: false,
+                isLocked: false,
+                groupName: nil
+            ))
+        }
+
+        return entries.sorted { lhs, rhs in
+            if lhs.zIndex != rhs.zIndex { return lhs.zIndex < rhs.zIndex }
+            return lhs.tieOrder < rhs.tieOrder
+        }
+    }
+
+    private static func iconName(for kind: BoardItemKind) -> String {
+        switch kind {
+        case .image: return "photo"
+        case .gif: return "sparkles.rectangle.stack"
+        case .video: return "film"
+        case .livePhoto: return "livephoto"
+        case .plainText: return "textformat"
+        case .markdown: return "doc.text"
+        case .code: return "chevron.left.forwardslash.chevron.right"
+        case .webLink: return "globe"
+        case .shape: return "square.on.circle"
+        case .frame: return "rectangle.dashed"
+        case .model3D: return "cube"
+        }
+    }
+
+    /// Returns the 0-based unified Z-order rank (0 = furthest back, count-1 = frontmost) of the primary selected element.
     public var selectionLayerRank: Int {
-        let ordered = project.items.filter { !$0.isHidden }.sorted { $0.zIndex < $1.zIndex }
-        guard let targetID = selectedItemIDs.first,
-              let idx = ordered.firstIndex(where: { $0.id == targetID }) else {
+        let ordered = orderedLayerEntries.filter { !$0.isHidden }
+        let targetRef: CanvasLayerRef? = {
+            if let id = selectedItemIDs.first { return .item(id) }
+            if let id = selectedStrokeIDs.first { return .stroke(id) }
+            if let id = selectedConnectionIDs.first { return .connection(id) }
+            return nil
+        }()
+        guard let targetRef, let idx = ordered.firstIndex(where: { $0.ref == targetRef }) else {
             return 0
         }
         return idx
     }
 
     public var visibleLayerCount: Int {
-        project.items.filter { !$0.isHidden }.count
+        orderedLayerEntries.filter { !$0.isHidden }.count
     }
 
-    /// Smoothly moves the selected item(s) to an exact target Z-order rank `0...(count-1)` (driven by the animated layer slider).
+    /// Smoothly moves ANY selected element(s) (items, drawn shapes/strokes, or arrows) to an exact target Z-order rank.
     public func setSelectionLayerRank(_ targetRank: Int, recordUndo: Bool = false) {
-        guard !selectedItemIDs.isEmpty else { return }
-        let visible = project.items.filter { !$0.isHidden }.sorted { $0.zIndex < $1.zIndex }
+        guard hasSelection else { return }
+        let visible = orderedLayerEntries.filter { !$0.isHidden }
         guard visible.count >= 2 else { return }
 
-        let selectedOrdered = visible.filter { selectedItemIDs.contains($0.id) }
-        let unselectedOrdered = visible.filter { !selectedItemIDs.contains($0.id) }
+        let selectedOrdered = visible.filter { isLayerRefSelected($0.ref) }
+        let unselectedOrdered = visible.filter { !isLayerRefSelected($0.ref) }
         guard !selectedOrdered.isEmpty else { return }
 
         let clampedRank = min(max(targetRank, 0), unselectedOrdered.count)
-        var rebuilt: [BoardItem] = []
+        var rebuilt: [CanvasLayerRef] = []
         rebuilt.reserveCapacity(visible.count)
-        rebuilt.append(contentsOf: unselectedOrdered.prefix(clampedRank))
-        rebuilt.append(contentsOf: selectedOrdered)
-        rebuilt.append(contentsOf: unselectedOrdered.dropFirst(clampedRank))
+        rebuilt.append(contentsOf: unselectedOrdered.prefix(clampedRank).map(\.ref))
+        rebuilt.append(contentsOf: selectedOrdered.map(\.ref))
+        rebuilt.append(contentsOf: unselectedOrdered.dropFirst(clampedRank).map(\.ref))
 
-        // Only mutate when order actually changes
-        let oldOrder = visible.map(\.id)
-        let newOrder = rebuilt.map(\.id)
-        guard oldOrder != newOrder else { return }
+        let oldOrder = visible.map(\.ref)
+        guard oldOrder != rebuilt else { return }
 
         if recordUndo { pushUndoSnapshot() }
-        reassignSequentialZIndices(rebuilt)
+        reassignSequentialLayerZIndices(rebuilt)
     }
 
     public func showTemporaryStatus(_ message: String) {
@@ -1254,12 +1379,21 @@ public final class BoardController: ObservableObject {
         onCanvasNeedsRedraw?()
     }
 
+    public func nextTopZIndex() -> Int {
+        let maxItem = project.items.map(\.zIndex).max() ?? 0
+        let maxConn = project.connections.map(\.zIndex).max() ?? 0
+        let maxStroke = project.strokes.map(\.zIndex).max() ?? 0
+        return max(maxItem, max(maxConn, maxStroke)) + 1
+    }
+
     public func nextZIndex(for kind: BoardItemKind) -> Int {
         if kind == .frame {
-            let minZ = project.items.map(\.zIndex).min() ?? 0
-            return minZ - 1
+            let minItem = project.items.map(\.zIndex).min() ?? 0
+            let minConn = project.connections.map(\.zIndex).min() ?? 0
+            let minStroke = project.strokes.map(\.zIndex).min() ?? 0
+            return min(minItem, min(minConn, minStroke)) - 1
         }
-        return (project.items.map(\.zIndex).max() ?? 0) + 1
+        return nextTopZIndex()
     }
 
     @discardableResult
@@ -1290,8 +1424,12 @@ public final class BoardController: ObservableObject {
 
     public func addConnection(_ conn: BoardConnection) {
         pushUndoSnapshot()
-        project.connections.append(conn)
-        selectedConnectionIDs = [conn.id]
+        var copy = conn
+        if copy.zIndex == 0 {
+            copy.zIndex = nextTopZIndex()
+        }
+        project.connections.append(copy)
+        selectedConnectionIDs = [copy.id]
         selectedItemIDs.removeAll()
         selectedStrokeIDs.removeAll()
         scheduleSave()
@@ -1301,7 +1439,11 @@ public final class BoardController: ObservableObject {
     public func addStroke(_ stroke: InkStroke) {
         guard stroke.points.count >= 2 else { return }
         pushUndoSnapshot()
-        project.strokes.append(stroke)
+        var copy = stroke
+        if copy.zIndex == 0 {
+            copy.zIndex = nextTopZIndex()
+        }
+        project.strokes.append(copy)
         scheduleSave()
         onCanvasNeedsRedraw?()
     }
@@ -1340,6 +1482,16 @@ public final class BoardController: ObservableObject {
         if !selectedStrokeIDs.isEmpty {
             let removedStrokes = selectedStrokeIDs
             project.strokes.removeAll { removedStrokes.contains($0.id) }
+            for idx in project.connections.indices {
+                if let fs = project.connections[idx].fromStrokeID, removedStrokes.contains(fs) {
+                    project.connections[idx].fromStrokeID = nil
+                    project.connections[idx].fromStrokeVertexIndex = nil
+                }
+                if let ts = project.connections[idx].toStrokeID, removedStrokes.contains(ts) {
+                    project.connections[idx].toStrokeID = nil
+                    project.connections[idx].toStrokeVertexIndex = nil
+                }
+            }
             selectedStrokeIDs.removeAll()
         }
         scheduleSave()
@@ -1553,68 +1705,108 @@ public final class BoardController: ObservableObject {
     }
 
     public func bringSelectionToFront() {
-        guard !selectedItemIDs.isEmpty else { return }
+        guard hasSelection else { return }
+        let ordered = orderedLayerEntries.map(\.ref)
+        let unselected = ordered.filter { !isLayerRefSelected($0) }
+        let selected = ordered.filter { isLayerRefSelected($0) }
+        guard !selected.isEmpty else { return }
         pushUndoSnapshot()
-        var topZ = project.items.map(\.zIndex).max() ?? 0
-        for idx in project.items.indices where selectedItemIDs.contains(project.items[idx].id) {
-            topZ += 1
-            project.items[idx].zIndex = topZ
-        }
-        scheduleSave()
-        onCanvasNeedsRedraw?()
+        reassignSequentialLayerZIndices(unselected + selected)
     }
 
     public func bringSelectionForward() {
-        guard !selectedItemIDs.isEmpty else { return }
+        guard hasSelection else { return }
+        var ordered = orderedLayerEntries.map(\.ref)
+        guard ordered.count >= 2 else { return }
         pushUndoSnapshot()
-        var ordered = project.items.sorted { $0.zIndex < $1.zIndex }
         for i in stride(from: ordered.count - 2, through: 0, by: -1) {
-            if selectedItemIDs.contains(ordered[i].id) && !selectedItemIDs.contains(ordered[i + 1].id) {
+            if isLayerRefSelected(ordered[i]) && !isLayerRefSelected(ordered[i + 1]) {
                 ordered.swapAt(i, i + 1)
             }
         }
-        reassignSequentialZIndices(ordered)
+        reassignSequentialLayerZIndices(ordered)
     }
 
     public func sendSelectionBackward() {
-        guard !selectedItemIDs.isEmpty else { return }
+        guard hasSelection else { return }
+        var ordered = orderedLayerEntries.map(\.ref)
+        guard ordered.count >= 2 else { return }
         pushUndoSnapshot()
-        var ordered = project.items.sorted { $0.zIndex < $1.zIndex }
         for i in 1..<ordered.count {
-            if selectedItemIDs.contains(ordered[i].id) && !selectedItemIDs.contains(ordered[i - 1].id) {
+            if isLayerRefSelected(ordered[i]) && !isLayerRefSelected(ordered[i - 1]) {
                 ordered.swapAt(i, i - 1)
             }
         }
-        reassignSequentialZIndices(ordered)
+        reassignSequentialLayerZIndices(ordered)
     }
 
     public func sendSelectionToBack() {
-        guard !selectedItemIDs.isEmpty else { return }
+        guard hasSelection else { return }
+        let ordered = orderedLayerEntries.map(\.ref)
+        let selected = ordered.filter { isLayerRefSelected($0) }
+        let unselected = ordered.filter { !isLayerRefSelected($0) }
+        guard !selected.isEmpty else { return }
         pushUndoSnapshot()
-        var minZ = project.items.map(\.zIndex).min() ?? 0
-        for idx in project.items.indices where selectedItemIDs.contains(project.items[idx].id) {
-            minZ -= 1
-            project.items[idx].zIndex = minZ
-        }
-        scheduleSave()
-        onCanvasNeedsRedraw?()
+        reassignSequentialLayerZIndices(selected + unselected)
     }
 
     public func moveItemLayer(id: String, up: Bool) {
-        var ordered = project.items.sorted { $0.zIndex < $1.zIndex }
-        guard let idx = ordered.firstIndex(where: { $0.id == id }) else { return }
+        moveLayerEntry(ref: .item(id), up: up)
+    }
+
+    public func moveLayerEntry(ref: CanvasLayerRef, up: Bool) {
+        var ordered = orderedLayerEntries.map(\.ref)
+        guard let idx = ordered.firstIndex(of: ref) else { return }
         let target = up ? idx + 1 : idx - 1
         guard target >= 0 && target < ordered.count else { return }
         pushUndoSnapshot()
         ordered.swapAt(idx, target)
-        reassignSequentialZIndices(ordered)
+        reassignSequentialLayerZIndices(ordered)
     }
 
-    private func reassignSequentialZIndices(_ ordered: [BoardItem]) {
-        let zMap = Dictionary(uniqueKeysWithValues: ordered.enumerated().map { ($1.id, $0 + 1) })
+    public func selectLayerEntry(ref: CanvasLayerRef) {
+        switch ref {
+        case .item(let id):
+            selectedItemIDs = expandedGroupIDs(for: id)
+            selectedConnectionIDs.removeAll()
+            selectedStrokeIDs.removeAll()
+        case .connection(let id):
+            selectedConnectionIDs = [id]
+            selectedItemIDs.removeAll()
+            selectedStrokeIDs.removeAll()
+        case .stroke(let id):
+            selectedStrokeIDs = [id]
+            selectedItemIDs.removeAll()
+            selectedConnectionIDs.removeAll()
+        }
+        onCanvasNeedsRedraw?()
+    }
+
+    private func reassignSequentialLayerZIndices(_ ordered: [CanvasLayerRef]) {
+        var itemZ: [String: Int] = [:]
+        var connZ: [String: Int] = [:]
+        var strokeZ: [String: Int] = [:]
+        for (idx, ref) in ordered.enumerated() {
+            let z = idx + 1
+            switch ref {
+            case .item(let id): itemZ[id] = z
+            case .connection(let id): connZ[id] = z
+            case .stroke(let id): strokeZ[id] = z
+            }
+        }
         for idx in project.items.indices {
-            if let z = zMap[project.items[idx].id] {
+            if let z = itemZ[project.items[idx].id] {
                 project.items[idx].zIndex = z
+            }
+        }
+        for idx in project.connections.indices {
+            if let z = connZ[project.connections[idx].id] {
+                project.connections[idx].zIndex = z
+            }
+        }
+        for idx in project.strokes.indices {
+            if let z = strokeZ[project.strokes[idx].id] {
+                project.strokes[idx].zIndex = z
             }
         }
         scheduleSave()
