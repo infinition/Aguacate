@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 
 /// Custom transparent-capable window supporting both native macOS Full-Screen Spaces
@@ -13,10 +14,12 @@ public final class AxolotlWindowController: NSWindowController, NSWindowDelegate
     private let topLeftHUD: NSHostingView<TopLeftProjectHUD>
     private let topRightHUD: NSHostingView<TopRightModeHUD>
     private let bottomDockHUD: NSHostingView<BottomToolDockHUD>
+    private let selectionInspectorHUD: NSHostingView<SelectionInspectorHUD>
     private let bottomZoomHUD: NSHostingView<BottomZoomHUD>
     private let layersPanelHUD: NSHostingView<LayersPanelHUD>
     private let backpackPanelHUD: NSHostingView<BackpackPanelHUD>
     private let commandPaletteHUD: NSHostingView<CommandPaletteHUD>
+    private var selectionCancellable: AnyCancellable?
 
     public init(boardController: BoardController) {
         self.boardController = boardController
@@ -25,6 +28,7 @@ public final class AxolotlWindowController: NSWindowController, NSWindowDelegate
         self.topLeftHUD = NSHostingView(rootView: TopLeftProjectHUD(controller: boardController))
         self.topRightHUD = NSHostingView(rootView: TopRightModeHUD(controller: boardController))
         self.bottomDockHUD = NSHostingView(rootView: BottomToolDockHUD(controller: boardController))
+        self.selectionInspectorHUD = NSHostingView(rootView: SelectionInspectorHUD(controller: boardController))
         self.layersPanelHUD = NSHostingView(rootView: LayersPanelHUD(controller: boardController))
         self.backpackPanelHUD = NSHostingView(rootView: BackpackPanelHUD(controller: boardController))
         self.commandPaletteHUD = NSHostingView(rootView: CommandPaletteHUD(controller: boardController))
@@ -74,7 +78,7 @@ public final class AxolotlWindowController: NSWindowController, NSWindowDelegate
         canvasView.autoresizingMask = [.width, .height]
         container.addSubview(canvasView)
 
-        for hudView in [topLeftHUD, topRightHUD, bottomDockHUD, bottomZoomHUD, layersPanelHUD, backpackPanelHUD, commandPaletteHUD] as [NSView] {
+        for hudView in [topLeftHUD, topRightHUD, bottomDockHUD, selectionInspectorHUD, bottomZoomHUD, layersPanelHUD, backpackPanelHUD, commandPaletteHUD] as [NSView] {
             hudView.translatesAutoresizingMaskIntoConstraints = false
             hudView.wantsLayer = true
             hudView.layer?.backgroundColor = NSColor.clear.cgColor
@@ -83,33 +87,49 @@ public final class AxolotlWindowController: NSWindowController, NSWindowDelegate
         layersPanelHUD.isHidden = true
         backpackPanelHUD.isHidden = true
         commandPaletteHUD.isHidden = true
+        selectionInspectorHUD.isHidden = true
 
-        // Pin top HUD pills below the transparent titlebar (and below the notch in full-screen)
-        // so NSTitlebarContainerView never intercepts clicks on top HUD controls.
+        win.contentView = container
+
+        // Anchor top HUD pills to `win.contentLayoutGuide.topAnchor` so they stay below
+        // NSTitlebarContainerView in both windowed mode and full-screen Space (even if macOS shows the titlebar).
+        let topAnchor = (win.contentLayoutGuide as? NSLayoutGuide)?.topAnchor ?? container.safeAreaLayoutGuide.topAnchor
+
         NSLayoutConstraint.activate([
             topLeftHUD.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 14),
-            topLeftHUD.topAnchor.constraint(equalTo: container.safeAreaLayoutGuide.topAnchor, constant: 8),
+            topLeftHUD.topAnchor.constraint(equalTo: topAnchor, constant: 10),
 
             layersPanelHUD.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 14),
             layersPanelHUD.topAnchor.constraint(equalTo: topLeftHUD.bottomAnchor, constant: 10),
 
             topRightHUD.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -14),
-            topRightHUD.topAnchor.constraint(equalTo: container.safeAreaLayoutGuide.topAnchor, constant: 8),
+            topRightHUD.topAnchor.constraint(equalTo: topAnchor, constant: 10),
 
             backpackPanelHUD.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -14),
             backpackPanelHUD.topAnchor.constraint(equalTo: topRightHUD.bottomAnchor, constant: 10),
 
             commandPaletteHUD.centerXAnchor.constraint(equalTo: container.centerXAnchor),
-            commandPaletteHUD.topAnchor.constraint(equalTo: container.safeAreaLayoutGuide.topAnchor, constant: 60),
+            commandPaletteHUD.topAnchor.constraint(equalTo: topAnchor, constant: 60),
 
             bottomDockHUD.centerXAnchor.constraint(equalTo: container.centerXAnchor),
             bottomDockHUD.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -14),
+
+            selectionInspectorHUD.centerXAnchor.constraint(equalTo: container.centerXAnchor),
+            selectionInspectorHUD.bottomAnchor.constraint(equalTo: bottomDockHUD.topAnchor, constant: -10),
 
             bottomZoomHUD.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -14),
             bottomZoomHUD.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -14)
         ])
 
-        win.contentView = container
+        selectionCancellable = Publishers.CombineLatest3(
+            boardController.$selectedItemIDs,
+            boardController.$selectedConnectionIDs,
+            boardController.$selectedStrokeIDs
+        )
+        .receive(on: RunLoop.main)
+        .sink { [weak self] _, _, _ in
+            self?.applyHUDVisibility()
+        }
 
         boardController.onWindowStyleChanged = { [weak self] in
             self?.applyWindowAppearance()
@@ -163,6 +183,7 @@ public final class AxolotlWindowController: NSWindowController, NSWindowDelegate
     public func applyHUDVisibility() {
         let reading = boardController.isReadingMode
         let navFading = boardController.isNavigatingCanvas
+        let showInspector = !reading && boardController.hasSelection
         let targetAlpha: CGFloat = reading ? 0.0 : (navFading ? 0.14 : 1.0)
         let primaryHUDs: [NSView] = [topLeftHUD, topRightHUD, bottomDockHUD, bottomZoomHUD]
 
@@ -171,6 +192,7 @@ public final class AxolotlWindowController: NSWindowController, NSWindowDelegate
             layersPanelHUD.isHidden = !boardController.isLayersPanelOpen
             backpackPanelHUD.isHidden = !boardController.isBackpackOpen
             commandPaletteHUD.isHidden = !boardController.isCommandPaletteOpen
+            if showInspector { selectionInspectorHUD.isHidden = false }
         }
 
         NSAnimationContext.runAnimationGroup({ ctx in
@@ -181,6 +203,7 @@ public final class AxolotlWindowController: NSWindowController, NSWindowDelegate
             layersPanelHUD.animator().alphaValue = (reading || !boardController.isLayersPanelOpen) ? 0.0 : targetAlpha
             backpackPanelHUD.animator().alphaValue = (reading || !boardController.isBackpackOpen) ? 0.0 : targetAlpha
             commandPaletteHUD.animator().alphaValue = (reading || !boardController.isCommandPaletteOpen) ? 0.0 : 1.0
+            selectionInspectorHUD.animator().alphaValue = showInspector ? targetAlpha : 0.0
         }, completionHandler: { [weak self] in
             Task { @MainActor in
                 guard let self else { return }
@@ -189,21 +212,36 @@ public final class AxolotlWindowController: NSWindowController, NSWindowDelegate
                     self.layersPanelHUD.isHidden = true
                     self.backpackPanelHUD.isHidden = true
                     self.commandPaletteHUD.isHidden = true
+                    self.selectionInspectorHUD.isHidden = true
                 } else {
                     self.layersPanelHUD.isHidden = !self.boardController.isLayersPanelOpen
                     self.backpackPanelHUD.isHidden = !self.boardController.isBackpackOpen
                     self.commandPaletteHUD.isHidden = !self.boardController.isCommandPaletteOpen
+                    self.selectionInspectorHUD.isHidden = !self.boardController.hasSelection
                 }
             }
         })
     }
 
+    public func window(
+        _ window: NSWindow,
+        willUseFullScreenPresentationOptions proposedOptions: NSApplication.PresentationOptions
+    ) -> NSApplication.PresentationOptions {
+        [.fullScreen, .autoHideMenuBar, .autoHideToolbar]
+    }
+
     public func windowDidEnterFullScreen(_ notification: Notification) {
         boardController.isFullScreenSpace = true
+        window?.standardWindowButton(.closeButton)?.isHidden = true
+        window?.standardWindowButton(.miniaturizeButton)?.isHidden = true
+        window?.standardWindowButton(.zoomButton)?.isHidden = true
     }
 
     public func windowDidExitFullScreen(_ notification: Notification) {
         boardController.isFullScreenSpace = false
+        window?.standardWindowButton(.closeButton)?.isHidden = false
+        window?.standardWindowButton(.miniaturizeButton)?.isHidden = false
+        window?.standardWindowButton(.zoomButton)?.isHidden = false
         applyWindowAppearance()
     }
 

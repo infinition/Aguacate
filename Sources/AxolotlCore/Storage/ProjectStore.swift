@@ -4,22 +4,63 @@ import Foundation
 /// Shared between the GUI app and the built-in `--mcp` server with live DistributedNotification sync.
 public final class ProjectStore: @unchecked Sendable {
     public static let boardDidChangeNotification = Notification.Name("com.infinition.Axolotl.boardDidChange")
+    public static let customStorageDefaultsKey = "com.infinition.Axolotl.customStoragePath"
 
     public let rootDirectory: URL
     private let preferencesURL: URL
     private let projectsDirectory: URL
 
-    public init(rootDirectory: URL? = nil) {
-        if let rootDirectory {
-            self.rootDirectory = rootDirectory
-        } else {
-            let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-                ?? URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
-            self.rootDirectory = appSupport.appendingPathComponent("Axolotl", isDirectory: true)
+    public static func defaultRootDirectory() -> URL {
+        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+        return appSupport.appendingPathComponent("Axolotl", isDirectory: true)
+    }
+
+    public static func iCloudDriveDirectory() -> URL {
+        let home = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
+        return home
+            .appendingPathComponent("Library/Mobile Documents/com~apple~CloudDocs", isDirectory: true)
+            .appendingPathComponent("Axolotl", isDirectory: true)
+    }
+
+    public static func configuredRootDirectory() -> URL {
+        if let saved = UserDefaults.standard.string(forKey: customStorageDefaultsKey), !saved.isEmpty {
+            return URL(fileURLWithPath: saved, isDirectory: true)
         }
+        return defaultRootDirectory()
+    }
+
+    public static func setConfiguredRootDirectory(_ url: URL?) {
+        if let url {
+            UserDefaults.standard.set(url.path, forKey: customStorageDefaultsKey)
+        } else {
+            UserDefaults.standard.removeObject(forKey: customStorageDefaultsKey)
+        }
+    }
+
+    public init(rootDirectory: URL? = nil) {
+        self.rootDirectory = rootDirectory ?? Self.configuredRootDirectory()
         self.preferencesURL = self.rootDirectory.appendingPathComponent("preferences.json")
         self.projectsDirectory = self.rootDirectory.appendingPathComponent("projects", isDirectory: true)
         try? FileManager.default.createDirectory(at: projectsDirectory, withIntermediateDirectories: true)
+    }
+
+    /// Copies existing projects into a newly selected folder (e.g. iCloud Drive / Google Drive)
+    /// without overwriting projects that already exist at the destination.
+    public func migrateProjects(to destinationRoot: URL) {
+        let destProjects = destinationRoot.appendingPathComponent("projects", isDirectory: true)
+        try? FileManager.default.createDirectory(at: destProjects, withIntermediateDirectories: true)
+        guard let entries = try? FileManager.default.contentsOfDirectory(
+            at: projectsDirectory,
+            includingPropertiesForKeys: nil,
+            options: [.skipsHiddenFiles]
+        ) else { return }
+        for entry in entries {
+            let target = destProjects.appendingPathComponent(entry.lastPathComponent)
+            if !FileManager.default.fileExists(atPath: target.path) {
+                try? FileManager.default.copyItem(at: entry, to: target)
+            }
+        }
     }
 
     public func projectDirectory(for id: String) -> URL {

@@ -34,6 +34,12 @@ public enum ShapeKind: String, Codable, CaseIterable, Sendable {
     case pill
 }
 
+public enum SketchStyle: String, Codable, CaseIterable, Sendable {
+    case clean
+    case sketchy
+    case rough
+}
+
 public enum BoardItemKind: String, Codable, CaseIterable, Sendable {
     case image
     case gif
@@ -77,6 +83,12 @@ public struct BoardItem: Codable, Identifiable, Equatable, Sendable {
     public var strokeColorHex: String
     public var textColorHex: String
     public var opacity: Double
+    /// Independent fill opacity for shapes & frames (`0.0` = outline only, `1.0` = solid fill).
+    public var fillOpacity: Double
+    /// Excalidraw-style stroke rendering mode (`clean`, `sketchy`, `rough`).
+    public var sketchStyle: SketchStyle
+    /// Optional image asset displayed clipped inside a shape or frame background.
+    public var backgroundImageFilename: String?
 
     /// Non-destructive normalized crop rectangle in [0...1] image coordinates.
     public var cropX: Double
@@ -91,6 +103,8 @@ public struct BoardItem: Codable, Identifiable, Equatable, Sendable {
     public var textContent: String
     public var codeLanguage: String
     public var shapeKind: ShapeKind
+    public var fontSize: Double?
+    public var strokeWidth: Double?
 
     /// Relative filename inside `<projectDir>/assets/`.
     public var mediaAssetFilename: String?
@@ -151,6 +165,9 @@ public struct BoardItem: Codable, Identifiable, Equatable, Sendable {
         strokeColorHex: String = "#5B8DEF",
         textColorHex: String = "#F3F5F9",
         opacity: Double = 1.0,
+        fillOpacity: Double? = nil,
+        sketchStyle: SketchStyle = .clean,
+        backgroundImageFilename: String? = nil,
         cropX: Double = 0.0,
         cropY: Double = 0.0,
         cropWidth: Double = 1.0,
@@ -162,6 +179,8 @@ public struct BoardItem: Codable, Identifiable, Equatable, Sendable {
         textContent: String = "",
         codeLanguage: String = "swift",
         shapeKind: ShapeKind = .roundedRect,
+        fontSize: Double? = nil,
+        strokeWidth: Double? = nil,
         mediaAssetFilename: String? = nil,
         pairedVideoFilename: String? = nil,
         mediaFormat: String? = nil,
@@ -184,6 +203,10 @@ public struct BoardItem: Codable, Identifiable, Equatable, Sendable {
         self.strokeColorHex = strokeColorHex
         self.textColorHex = textColorHex
         self.opacity = min(max(opacity, 0.05), 1.0)
+        let defaultFill: Double = (kind == .frame) ? 0.14 : 0.92
+        self.fillOpacity = min(max(fillOpacity ?? defaultFill, 0.0), 1.0)
+        self.sketchStyle = sketchStyle
+        self.backgroundImageFilename = backgroundImageFilename
         self.cropX = min(max(cropX, 0.0), 0.95)
         self.cropY = min(max(cropY, 0.0), 0.95)
         self.cropWidth = min(max(cropWidth, 0.05), 1.0 - self.cropX)
@@ -195,6 +218,8 @@ public struct BoardItem: Codable, Identifiable, Equatable, Sendable {
         self.textContent = textContent
         self.codeLanguage = codeLanguage
         self.shapeKind = shapeKind
+        self.fontSize = fontSize.map { min(max($0, 8.0), 120.0) }
+        self.strokeWidth = strokeWidth.map { min(max($0, 0.5), 24.0) }
         self.mediaAssetFilename = mediaAssetFilename
         self.pairedVideoFilename = pairedVideoFilename
         self.mediaFormat = mediaFormat
@@ -208,9 +233,9 @@ public struct BoardItem: Codable, Identifiable, Equatable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case id, kind, x, y, width, height, rotationDegrees, zIndex
-        case colorHex, strokeColorHex, textColorHex, opacity
+        case colorHex, strokeColorHex, textColorHex, opacity, fillOpacity, sketchStyle, backgroundImageFilename
         case cropX, cropY, cropWidth, cropHeight, flipHorizontal, flipVertical, isGrayscale
-        case title, textContent, codeLanguage, shapeKind
+        case title, textContent, codeLanguage, shapeKind, fontSize, strokeWidth
         case mediaAssetFilename, pairedVideoFilename, mediaFormat
         case urlString, isWebEmbedActive, isLocked, isHidden, groupID, groupName
     }
@@ -229,6 +254,9 @@ public struct BoardItem: Codable, Identifiable, Equatable, Sendable {
         strokeColorHex = try c.decodeIfPresent(String.self, forKey: .strokeColorHex) ?? "#5B8DEF"
         textColorHex = try c.decodeIfPresent(String.self, forKey: .textColorHex) ?? "#F3F5F9"
         opacity = try c.decodeIfPresent(Double.self, forKey: .opacity) ?? 1.0
+        fillOpacity = try c.decodeIfPresent(Double.self, forKey: .fillOpacity) ?? (kind == .frame ? 0.14 : 0.92)
+        sketchStyle = try c.decodeIfPresent(SketchStyle.self, forKey: .sketchStyle) ?? .clean
+        backgroundImageFilename = try c.decodeIfPresent(String.self, forKey: .backgroundImageFilename)
         cropX = try c.decodeIfPresent(Double.self, forKey: .cropX) ?? 0.0
         cropY = try c.decodeIfPresent(Double.self, forKey: .cropY) ?? 0.0
         cropWidth = try c.decodeIfPresent(Double.self, forKey: .cropWidth) ?? 1.0
@@ -240,6 +268,8 @@ public struct BoardItem: Codable, Identifiable, Equatable, Sendable {
         textContent = try c.decodeIfPresent(String.self, forKey: .textContent) ?? ""
         codeLanguage = try c.decodeIfPresent(String.self, forKey: .codeLanguage) ?? "swift"
         shapeKind = try c.decodeIfPresent(ShapeKind.self, forKey: .shapeKind) ?? .roundedRect
+        fontSize = try c.decodeIfPresent(Double.self, forKey: .fontSize)
+        strokeWidth = try c.decodeIfPresent(Double.self, forKey: .strokeWidth)
         mediaAssetFilename = try c.decodeIfPresent(String.self, forKey: .mediaAssetFilename)
         pairedVideoFilename = try c.decodeIfPresent(String.self, forKey: .pairedVideoFilename)
         mediaFormat = try c.decodeIfPresent(String.self, forKey: .mediaFormat)
@@ -257,10 +287,37 @@ public enum ConnectionLineStyle: String, Codable, CaseIterable, Sendable {
     case dashed
 }
 
+public enum ConnectionAnchor: String, Codable, CaseIterable, Sendable {
+    case auto
+    case top
+    case topRight
+    case right
+    case bottomRight
+    case bottom
+    case bottomLeft
+    case left
+    case topLeft
+}
+
+public enum ConnectionCurveStyle: String, Codable, CaseIterable, Sendable {
+    case curved
+    case straight
+    case elbow
+}
+
+public enum ArrowHeadStyle: String, Codable, CaseIterable, Sendable {
+    case arrow
+    case dot
+    case diamond
+    case none
+}
+
 public struct BoardConnection: Codable, Identifiable, Equatable, Sendable {
     public let id: String
     public var fromItemID: String?
     public var toItemID: String?
+    public var fromAnchor: ConnectionAnchor
+    public var toAnchor: ConnectionAnchor
     public var startX: Double
     public var startY: Double
     public var endX: Double
@@ -268,14 +325,20 @@ public struct BoardConnection: Codable, Identifiable, Equatable, Sendable {
     public var colorHex: String
     public var lineWidth: Double
     public var style: ConnectionLineStyle
+    public var curveStyle: ConnectionCurveStyle
+    public var sketchStyle: SketchStyle
     public var label: String
     public var hasEndArrow: Bool
     public var hasStartArrow: Bool
+    public var startHead: ArrowHeadStyle
+    public var endHead: ArrowHeadStyle
 
     public init(
         id: String = UUID().uuidString,
         fromItemID: String? = nil,
         toItemID: String? = nil,
+        fromAnchor: ConnectionAnchor = .auto,
+        toAnchor: ConnectionAnchor = .auto,
         startX: Double = 0,
         startY: Double = 0,
         endX: Double = 120,
@@ -283,13 +346,19 @@ public struct BoardConnection: Codable, Identifiable, Equatable, Sendable {
         colorHex: String = "#F48FB1",
         lineWidth: Double = 2.5,
         style: ConnectionLineStyle = .solid,
+        curveStyle: ConnectionCurveStyle = .curved,
+        sketchStyle: SketchStyle = .clean,
         label: String = "",
         hasEndArrow: Bool = true,
-        hasStartArrow: Bool = false
+        hasStartArrow: Bool = false,
+        startHead: ArrowHeadStyle? = nil,
+        endHead: ArrowHeadStyle? = nil
     ) {
         self.id = id
         self.fromItemID = fromItemID
         self.toItemID = toItemID
+        self.fromAnchor = fromAnchor
+        self.toAnchor = toAnchor
         self.startX = startX
         self.startY = startY
         self.endX = endX
@@ -297,9 +366,46 @@ public struct BoardConnection: Codable, Identifiable, Equatable, Sendable {
         self.colorHex = colorHex
         self.lineWidth = lineWidth
         self.style = style
+        self.curveStyle = curveStyle
+        self.sketchStyle = sketchStyle
         self.label = label
-        self.hasEndArrow = hasEndArrow
-        self.hasStartArrow = hasStartArrow
+        let resolvedStart = startHead ?? (hasStartArrow ? .arrow : .none)
+        let resolvedEnd = endHead ?? (hasEndArrow ? .arrow : .none)
+        self.startHead = resolvedStart
+        self.endHead = resolvedEnd
+        self.hasStartArrow = (resolvedStart != .none)
+        self.hasEndArrow = (resolvedEnd != .none)
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, fromItemID, toItemID, fromAnchor, toAnchor
+        case startX, startY, endX, endY, colorHex, lineWidth
+        case style, curveStyle, sketchStyle, label, hasEndArrow, hasStartArrow, startHead, endHead
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        fromItemID = try c.decodeIfPresent(String.self, forKey: .fromItemID)
+        toItemID = try c.decodeIfPresent(String.self, forKey: .toItemID)
+        fromAnchor = try c.decodeIfPresent(ConnectionAnchor.self, forKey: .fromAnchor) ?? .auto
+        toAnchor = try c.decodeIfPresent(ConnectionAnchor.self, forKey: .toAnchor) ?? .auto
+        startX = try c.decodeIfPresent(Double.self, forKey: .startX) ?? 0
+        startY = try c.decodeIfPresent(Double.self, forKey: .startY) ?? 0
+        endX = try c.decodeIfPresent(Double.self, forKey: .endX) ?? 120
+        endY = try c.decodeIfPresent(Double.self, forKey: .endY) ?? 0
+        colorHex = try c.decodeIfPresent(String.self, forKey: .colorHex) ?? "#F48FB1"
+        lineWidth = try c.decodeIfPresent(Double.self, forKey: .lineWidth) ?? 2.5
+        style = try c.decodeIfPresent(ConnectionLineStyle.self, forKey: .style) ?? .solid
+        curveStyle = try c.decodeIfPresent(ConnectionCurveStyle.self, forKey: .curveStyle) ?? .curved
+        sketchStyle = try c.decodeIfPresent(SketchStyle.self, forKey: .sketchStyle) ?? .clean
+        label = try c.decodeIfPresent(String.self, forKey: .label) ?? ""
+        let legacyEnd = try c.decodeIfPresent(Bool.self, forKey: .hasEndArrow) ?? true
+        let legacyStart = try c.decodeIfPresent(Bool.self, forKey: .hasStartArrow) ?? false
+        endHead = try c.decodeIfPresent(ArrowHeadStyle.self, forKey: .endHead) ?? (legacyEnd ? .arrow : .none)
+        startHead = try c.decodeIfPresent(ArrowHeadStyle.self, forKey: .startHead) ?? (legacyStart ? .arrow : .none)
+        hasEndArrow = (endHead != .none)
+        hasStartArrow = (startHead != .none)
     }
 }
 

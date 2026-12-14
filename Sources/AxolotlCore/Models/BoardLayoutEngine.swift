@@ -526,4 +526,74 @@ public enum BoardLayoutEngine {
         }
         return updates
     }
+
+    // MARK: - Smart Side-Edge Snapping & Geometry for Diagram Arrows
+
+    /// Returns 8 snap anchors on an item (4 side midpoints + 4 corners/diagonal contour points, respecting rotation).
+    /// Adapts diagonal points to shape geometry: exact corners for rectangles/frames/cards, exact ellipse perimeter
+    /// for ellipses/pills, and exact diamond edge midpoints for diamonds.
+    public static func edgeAnchors(for item: BoardItem, outwardPadding: Double = 2.0) -> [(anchor: ConnectionAnchor, point: CGPoint, normal: CGPoint)] {
+        let hw = item.width / 2.0 + outwardPadding
+        let hh = item.height / 2.0 + outwardPadding
+        let rad = item.rotationDegrees * .pi / 180.0
+        let c = cos(rad)
+        let s = sin(rad)
+        func rotVec(_ x: Double, _ y: Double) -> CGPoint {
+            CGPoint(x: x * c - y * s, y: x * s + y * c)
+        }
+
+        let diagScale: Double = {
+            guard item.kind == .shape else { return 1.0 }
+            switch item.shapeKind {
+            case .ellipse: return 0.7071
+            case .diamond: return 0.5
+            case .pill: return 0.85
+            case .rectangle, .roundedRect: return 1.0
+            }
+        }()
+        let dhw = hw * diagScale
+        let dhh = hh * diagScale
+        let dNorm = 0.70710678
+
+        let defs: [(ConnectionAnchor, CGPoint, CGPoint)] = [
+            (.top, CGPoint(x: 0, y: -hh), rotVec(0, -1)),
+            (.topRight, CGPoint(x: dhw, y: -dhh), rotVec(dNorm, -dNorm)),
+            (.right, CGPoint(x: hw, y: 0), rotVec(1, 0)),
+            (.bottomRight, CGPoint(x: dhw, y: dhh), rotVec(dNorm, dNorm)),
+            (.bottom, CGPoint(x: 0, y: hh), rotVec(0, 1)),
+            (.bottomLeft, CGPoint(x: -dhw, y: dhh), rotVec(-dNorm, dNorm)),
+            (.left, CGPoint(x: -hw, y: 0), rotVec(-1, 0)),
+            (.topLeft, CGPoint(x: -dhw, y: -dhh), rotVec(-dNorm, -dNorm))
+        ]
+        return defs.map { anchor, localPt, norm in
+            (anchor, itemLocalToWorld(localPt, item: item), norm)
+        }
+    }
+
+    /// Resolves a specific anchor (or `.auto` closest side facing `towardPoint`) on an item so arrows
+    /// always attach cleanly to outer edges and never cut across the center of cards or shapes.
+    public static func resolvedAnchor(
+        for item: BoardItem,
+        anchor: ConnectionAnchor,
+        towardPoint: CGPoint
+    ) -> (point: CGPoint, normal: CGPoint) {
+        let candidates = edgeAnchors(for: item)
+        if anchor != .auto, let exact = candidates.first(where: { $0.anchor == anchor }) {
+            return (exact.point, exact.normal)
+        }
+        let best = candidates.min { a, b in
+            hypot(a.point.x - towardPoint.x, a.point.y - towardPoint.y)
+            < hypot(b.point.x - towardPoint.x, b.point.y - towardPoint.y)
+        } ?? candidates[0]
+        return (best.point, best.normal)
+    }
+
+    /// Finds the nearest cardinal edge anchor on `item` to `worldPoint`.
+    public static func nearestAnchor(for item: BoardItem, to worldPoint: CGPoint) -> (anchor: ConnectionAnchor, point: CGPoint, normal: CGPoint) {
+        let candidates = edgeAnchors(for: item)
+        return candidates.min { a, b in
+            hypot(a.point.x - worldPoint.x, a.point.y - worldPoint.y)
+            < hypot(b.point.x - worldPoint.x, b.point.y - worldPoint.y)
+        } ?? candidates[0]
+    }
 }

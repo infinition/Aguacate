@@ -265,4 +265,60 @@ final class AxolotlCoreTests: XCTestCase {
         XCTAssertEqual(plain.kind, .plainText)
         XCTAssertEqual(plain.textContent, "Free label")
     }
+
+    @MainActor
+    func testArrowEdgeSnappingCustomizationZRankAndStorageMigration() {
+        let tmpA = FileManager.default.temporaryDirectory
+            .appendingPathComponent("axolotl-store-a-\(UUID().uuidString)", isDirectory: true)
+        let tmpB = FileManager.default.temporaryDirectory
+            .appendingPathComponent("axolotl-store-b-\(UUID().uuidString)", isDirectory: true)
+        defer {
+            try? FileManager.default.removeItem(at: tmpA)
+            try? FileManager.default.removeItem(at: tmpB)
+        }
+
+        // Edge + corner anchor snapping attaches to all 8 outer points (sides + corners), never center
+        let box = BoardItem(id: "box", kind: .shape, x: 100, y: 100, width: 200, height: 100)
+        XCTAssertEqual(BoardLayoutEngine.edgeAnchors(for: box).count, 8)
+        let rightAnchor = BoardLayoutEngine.resolvedAnchor(for: box, anchor: .auto, towardPoint: CGPoint(x: 600, y: 150))
+        XCTAssertGreaterThan(rightAnchor.point.x, 300) // outside right border (100+200+padding)
+        XCTAssertEqual(rightAnchor.point.y, 150, accuracy: 0.1)
+        XCTAssertEqual(rightAnchor.normal.x, 1.0, accuracy: 0.01)
+        let cornerAnchor = BoardLayoutEngine.resolvedAnchor(for: box, anchor: .topRight, towardPoint: .zero)
+        XCTAssertGreaterThan(cornerAnchor.point.x, 300)
+        XCTAssertLessThan(cornerAnchor.point.y, 100)
+
+        // Controller inspector: text size, stroke width, arrow curve/heads/reverse, Z-rank slider
+        let storeA = ProjectStore(rootDirectory: tmpA)
+        let ctrl = BoardController(store: storeA, pluginManager: PluginManager(baseDirectory: tmpA), backpackStore: BackpackStore(baseDirectory: tmpA))
+        let a = ctrl.addItem(BoardItem(kind: .plainText, x: 0, y: 0, width: 200, height: 60, textContent: "Hello"))
+        let b = ctrl.addItem(BoardItem(kind: .shape, x: 300, y: 0, width: 120, height: 80, title: "Node"))
+        let c = ctrl.addItem(BoardItem(kind: .shape, x: 500, y: 0, width: 120, height: 80, title: "End"))
+
+        ctrl.selectedItemIDs = [a.id]
+        ctrl.setSelectionFontSize(28)
+        XCTAssertEqual(ctrl.project.items.first(where: { $0.id == a.id })?.fontSize, 28)
+
+        ctrl.setSelectionLayerRank(2, recordUndo: true)
+        XCTAssertEqual(ctrl.selectionLayerRank, 2)
+        ctrl.setSelectionLayerRank(0, recordUndo: false)
+        XCTAssertEqual(ctrl.selectionLayerRank, 0)
+
+        ctrl.addConnection(BoardConnection(fromItemID: b.id, toItemID: c.id, fromAnchor: .right, toAnchor: .left, curveStyle: .curved))
+        ctrl.setSelectionConnectionCurve(.elbow)
+        ctrl.setSelectionConnectionHeads(start: .dot, end: .diamond)
+        ctrl.reverseSelectionConnections()
+        let updatedConn = ctrl.project.connections.first
+        XCTAssertEqual(updatedConn?.curveStyle, .elbow)
+        XCTAssertEqual(updatedConn?.fromItemID, c.id)
+        XCTAssertEqual(updatedConn?.toItemID, b.id)
+        XCTAssertEqual(updatedConn?.startHead, .diamond)
+        XCTAssertEqual(updatedConn?.endHead, .dot)
+
+        // Project storage migration preserves existing projects in new folder
+        ctrl.flushPendingSave()
+        storeA.migrateProjects(to: tmpB)
+        let storeB = ProjectStore(rootDirectory: tmpB)
+        XCTAssertEqual(storeB.listProjects().count, storeA.listProjects().count)
+    }
 }

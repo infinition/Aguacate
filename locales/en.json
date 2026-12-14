@@ -190,5 +190,50 @@
   "settings.language": "Language",
   "settings.language.system": "System",
   "settings.language.en": "English",
-  "settings.language.fr": "Français"
+  "settings.language.fr": "Français",
+
+  "storage.title": "Storage",
+  "storage.local": "Local",
+  "storage.choose_folder": "Folder...",
+  "storage.select_prompt": "Use Folder",
+  "storage.reveal": "Show in Finder",
+  "storage.switched": "Projects folder switched to {location}.",
+
+  "shape.rounded": "Rounded",
+  "shape.rectangle": "Box",
+  "shape.ellipse": "Ellipse",
+  "shape.diamond": "Diamond",
+  "shape.pill": "Pill",
+
+  "arrow.curve": "Curve",
+  "arrow.curved": "Curved",
+  "arrow.straight": "Straight",
+  "arrow.elbow": "Elbow",
+  "arrow.style": "Line style",
+  "arrow.solid": "Solid",
+  "arrow.dashed": "Dashed",
+  "arrow.both": "Double",
+  "arrow.start_head": "Start cap (cycle Arrow / Dot / Diamond / None)",
+  "arrow.end_head": "End cap (cycle Arrow / Dot / Diamond / None)",
+  "arrow.reverse": "Reverse arrow direction",
+
+  "inspector.text_size": "Text size",
+  "inspector.stroke_width": "Line / border thickness",
+  "inspector.depth_slider": "Layer depth (Back to Front)",
+  "inspector.fill": "Fill",
+  "inspector.fill_title": "Shape / Frame Fill",
+  "inspector.fill_tooltip": "Background color, opacity, and background image",
+  "inspector.fill_opacity": "Fill opacity",
+  "inspector.stroke_color": "Border / Stroke color",
+  "inspector.bg_image": "Background image...",
+  "inspector.bg_image_clear": "Remove",
+
+  "sketch.title": "Stroke style",
+  "sketch.tooltip": "Toggle Excalidraw-style hand-drawn stroke (Clean / Sketch / Rough)",
+  "sketch.clean": "Clean",
+  "sketch.sketchy": "Sketch",
+  "sketch.rough": "Rough",
+
+  "gesture.undo_tap": "Undo (2-finger tap)",
+  "gesture.redo_tap": "Redo (3-finger tap)"
 }

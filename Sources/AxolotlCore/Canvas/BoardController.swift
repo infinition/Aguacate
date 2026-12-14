@@ -13,6 +13,12 @@ public final class BoardController: ObservableObject {
     @Published public var preferences: AxolotlPreferences
     @Published public var activeTool: CanvasTool = .select
     @Published public var activeShapeKind: ShapeKind = .roundedRect
+    @Published public var activeSketchStyle: SketchStyle = .clean
+    @Published public var activeConnectionStyle: ConnectionLineStyle = .solid
+    @Published public var activeConnectionCurve: ConnectionCurveStyle = .curved
+    @Published public var activeConnectionBidirectional: Bool = false
+    @Published public var activeStartHead: ArrowHeadStyle = .none
+    @Published public var activeEndHead: ArrowHeadStyle = .arrow
     @Published public var selectedItemIDs: Set<String> = []
     @Published public var selectedConnectionIDs: Set<String> = []
     @Published public var selectedStrokeIDs: Set<String> = []
@@ -25,13 +31,14 @@ public final class BoardController: ObservableObject {
     @Published public var isNavigatingCanvas: Bool = false
     @Published public private(set) var plugins: [LoadedAxolotlPlugin] = []
     @Published public private(set) var backpackAssets: [BackpackAsset] = []
+    @Published public private(set) var storageLocationLabel: String = "Local"
     @Published public var statusMessage: String?
 
     public var hasSelection: Bool {
         !selectedItemIDs.isEmpty || !selectedConnectionIDs.isEmpty || !selectedStrokeIDs.isEmpty
     }
 
-    public let store: ProjectStore
+    public private(set) var store: ProjectStore
     public let pluginManager: PluginManager
     public let backpackStore: BackpackStore
     public var onCanvasNeedsRedraw: (() -> Void)?
@@ -91,7 +98,366 @@ public final class BoardController: ObservableObject {
             syncLaunchAtLoginFromSystem()
             self.plugins = pluginManager.discoverPlugins()
             self.backpackAssets = backpackStore.loadAssets()
+            self.storageLocationLabel = Self.describeStorageLocation(store.rootDirectory)
         }
+    }
+
+    public static func describeStorageLocation(_ url: URL) -> String {
+        let std = url.standardizedFileURL.path
+        if std == ProjectStore.defaultRootDirectory().standardizedFileURL.path {
+            return L10n.shared.t("storage.local")
+        }
+        if std.contains("com~apple~CloudDocs") {
+            return "iCloud Drive"
+        }
+        if std.localizedCaseInsensitiveContains("GoogleDrive") || std.localizedCaseInsensitiveContains("Google Drive") {
+            return "Google Drive"
+        }
+        if std.localizedCaseInsensitiveContains("Dropbox") {
+            return "Dropbox"
+        }
+        return url.lastPathComponent
+    }
+
+    /// Switches the project storage directory (Local, iCloud Drive, Google Drive, or custom folder),
+    /// optionally migrating existing projects so nothing is lost.
+    public func switchStorageDirectory(to url: URL?, migrateExisting: Bool = true) {
+        guard !isDemoMode else { return }
+        flushPendingSave()
+        let targetRoot = url ?? ProjectStore.defaultRootDirectory()
+        if targetRoot.standardizedFileURL.path == store.rootDirectory.standardizedFileURL.path {
+            return
+        }
+        if migrateExisting {
+            store.migrateProjects(to: targetRoot)
+        }
+        ProjectStore.setConfiguredRootDirectory(url)
+        let newStore = ProjectStore(rootDirectory: targetRoot)
+        self.store = newStore
+        self.storageLocationLabel = Self.describeStorageLocation(targetRoot)
+
+        undoStack.removeAll()
+        redoStack.removeAll()
+        selectedItemIDs.removeAll()
+        selectedConnectionIDs.removeAll()
+        selectedStrokeIDs.removeAll()
+
+        let existing = newStore.listProjects()
+        if let activeID = preferences.activeProjectID, let loaded = newStore.loadProject(id: activeID) {
+            self.project = loaded
+            self.projects = existing
+        } else if let first = existing.first, let loaded = newStore.loadProject(id: first.id) {
+            self.project = loaded
+            self.projects = existing
+        } else {
+            let starter = newStore.createProject(name: L10n.shared.t("project.default_name"))
+            self.project = starter
+            self.projects = newStore.listProjects()
+        }
+        preferences.activeProjectID = self.project.id
+        newStore.savePreferences(preferences)
+        onWindowStyleChanged?()
+        onCanvasNeedsRedraw?()
+        showTemporaryStatus(L10n.shared.t("storage.switched", ["location": storageLocationLabel]))
+    }
+
+    public func openCurrentStorageFolder() {
+        NSWorkspace.shared.open(store.rootDirectory)
+    }
+
+    // MARK: - Selection Inspector Controls (Text Size, Stroke Width, Animated Z-Order Slider, Shape Kind)
+
+    public var selectionSupportsTextSize: Bool {
+        project.items.contains { item in
+            selectedItemIDs.contains(item.id)
+            && (item.kind == .plainText || item.kind == .markdown || item.kind == .code || item.kind == .shape || item.kind == .frame)
+        }
+    }
+
+    public var selectionCurrentFontSize: Double {
+        for item in project.items where selectedItemIDs.contains(item.id) {
+            if let fs = item.fontSize { return fs }
+            switch item.kind {
+            case .plainText: return 16.0
+            case .code: return 11.0
+            case .markdown: return 11.5
+            case .shape, .frame: return 13.0
+            default: continue
+            }
+        }
+        return 14.0
+    }
+
+    public func setSelectionFontSize(_ size: Double, recordUndo: Bool = true) {
+        let clamped = min(max(size, 8.0), 120.0)
+        guard selectionSupportsTextSize else { return }
+        if recordUndo { pushUndoSnapshot() }
+        for idx in project.items.indices where selectedItemIDs.contains(project.items[idx].id) && !project.items[idx].isLocked {
+            let k = project.items[idx].kind
+            if k == .plainText || k == .markdown || k == .code || k == .shape || k == .frame {
+                project.items[idx].fontSize = clamped
+            }
+        }
+        scheduleSave()
+        onCanvasNeedsRedraw?()
+    }
+
+    public var selectionSupportsStrokeWidth: Bool {
+        if !selectedConnectionIDs.isEmpty || !selectedStrokeIDs.isEmpty { return true }
+        return project.items.contains { item in
+            selectedItemIDs.contains(item.id) && (item.kind == .shape || item.kind == .frame)
+        }
+    }
+
+    public var selectionCurrentStrokeWidth: Double {
+        if let cid = selectedConnectionIDs.first,
+           let c = project.connections.first(where: { $0.id == cid }) {
+            return c.lineWidth
+        }
+        if let sid = selectedStrokeIDs.first,
+           let s = project.strokes.first(where: { $0.id == sid }) {
+            return s.baseWidth
+        }
+        for item in project.items where selectedItemIDs.contains(item.id) {
+            if let sw = item.strokeWidth { return sw }
+            if item.kind == .shape || item.kind == .frame { return 2.0 }
+        }
+        return activeStrokeWidth
+    }
+
+    public func setSelectionStrokeWidth(_ width: Double, recordUndo: Bool = true) {
+        let clamped = min(max(width, 0.5), 24.0)
+        guard selectionSupportsStrokeWidth else { return }
+        if recordUndo { pushUndoSnapshot() }
+        for idx in project.items.indices where selectedItemIDs.contains(project.items[idx].id) && !project.items[idx].isLocked {
+            if project.items[idx].kind == .shape || project.items[idx].kind == .frame {
+                project.items[idx].strokeWidth = clamped
+            }
+        }
+        for idx in project.connections.indices where selectedConnectionIDs.contains(project.connections[idx].id) {
+            project.connections[idx].lineWidth = clamped
+        }
+        for idx in project.strokes.indices where selectedStrokeIDs.contains(project.strokes[idx].id) {
+            project.strokes[idx].baseWidth = clamped
+        }
+        scheduleSave()
+        onCanvasNeedsRedraw?()
+    }
+
+    public func setSelectionShapeKind(_ kind: ShapeKind) {
+        activeShapeKind = kind
+        let hasShape = project.items.contains { selectedItemIDs.contains($0.id) && $0.kind == .shape && !$0.isLocked }
+        guard hasShape else { return }
+        pushUndoSnapshot()
+        for idx in project.items.indices where selectedItemIDs.contains(project.items[idx].id) && project.items[idx].kind == .shape && !project.items[idx].isLocked {
+            project.items[idx].shapeKind = kind
+        }
+        scheduleSave()
+        onCanvasNeedsRedraw?()
+    }
+
+    public func setSelectionConnectionStyle(_ style: ConnectionLineStyle, bidirectional: Bool? = nil) {
+        activeConnectionStyle = style
+        if let bidirectional {
+            activeConnectionBidirectional = bidirectional
+            activeStartHead = bidirectional ? .arrow : .none
+        }
+        guard !selectedConnectionIDs.isEmpty else { return }
+        pushUndoSnapshot()
+        for idx in project.connections.indices where selectedConnectionIDs.contains(project.connections[idx].id) {
+            project.connections[idx].style = style
+            if let bidirectional {
+                project.connections[idx].startHead = bidirectional ? .arrow : .none
+                project.connections[idx].hasStartArrow = bidirectional
+            }
+        }
+        scheduleSave()
+        onCanvasNeedsRedraw?()
+    }
+
+    public func setSelectionConnectionCurve(_ curve: ConnectionCurveStyle) {
+        activeConnectionCurve = curve
+        guard !selectedConnectionIDs.isEmpty else { return }
+        pushUndoSnapshot()
+        for idx in project.connections.indices where selectedConnectionIDs.contains(project.connections[idx].id) {
+            project.connections[idx].curveStyle = curve
+        }
+        scheduleSave()
+        onCanvasNeedsRedraw?()
+    }
+
+    public func setSelectionConnectionHeads(start: ArrowHeadStyle? = nil, end: ArrowHeadStyle? = nil) {
+        if let start { activeStartHead = start; activeConnectionBidirectional = (start != .none) }
+        if let end { activeEndHead = end }
+        guard !selectedConnectionIDs.isEmpty else { return }
+        pushUndoSnapshot()
+        for idx in project.connections.indices where selectedConnectionIDs.contains(project.connections[idx].id) {
+            if let start {
+                project.connections[idx].startHead = start
+                project.connections[idx].hasStartArrow = (start != .none)
+            }
+            if let end {
+                project.connections[idx].endHead = end
+                project.connections[idx].hasEndArrow = (end != .none)
+            }
+        }
+        scheduleSave()
+        onCanvasNeedsRedraw?()
+    }
+
+    public func reverseSelectionConnections() {
+        guard !selectedConnectionIDs.isEmpty else { return }
+        pushUndoSnapshot()
+        for idx in project.connections.indices where selectedConnectionIDs.contains(project.connections[idx].id) {
+            let c = project.connections[idx]
+            project.connections[idx].fromItemID = c.toItemID
+            project.connections[idx].toItemID = c.fromItemID
+            project.connections[idx].fromAnchor = c.toAnchor
+            project.connections[idx].toAnchor = c.fromAnchor
+            project.connections[idx].startX = c.endX
+            project.connections[idx].startY = c.endY
+            project.connections[idx].endX = c.startX
+            project.connections[idx].endY = c.startY
+            project.connections[idx].startHead = c.endHead
+            project.connections[idx].endHead = c.startHead
+            project.connections[idx].hasStartArrow = (c.endHead != .none)
+            project.connections[idx].hasEndArrow = (c.startHead != .none)
+        }
+        scheduleSave()
+        onCanvasNeedsRedraw?()
+    }
+
+    public var primarySelectedConnection: BoardConnection? {
+        guard let cid = selectedConnectionIDs.first else { return nil }
+        return project.connections.first(where: { $0.id == cid })
+    }
+
+    public var primarySelectedShapeOrFrame: BoardItem? {
+        project.items.first { selectedItemIDs.contains($0.id) && ($0.kind == .shape || $0.kind == .frame) }
+    }
+
+    public var selectionCurrentSketchStyle: SketchStyle {
+        if let conn = primarySelectedConnection { return conn.sketchStyle }
+        if let item = project.items.first(where: { selectedItemIDs.contains($0.id) }) {
+            return item.sketchStyle
+        }
+        return activeSketchStyle
+    }
+
+    public func setSelectionSketchStyle(_ style: SketchStyle) {
+        activeSketchStyle = style
+        guard hasSelection else { return }
+        pushUndoSnapshot()
+        for idx in project.items.indices where selectedItemIDs.contains(project.items[idx].id) && !project.items[idx].isLocked {
+            project.items[idx].sketchStyle = style
+        }
+        for idx in project.connections.indices where selectedConnectionIDs.contains(project.connections[idx].id) {
+            project.connections[idx].sketchStyle = style
+        }
+        scheduleSave()
+        onCanvasNeedsRedraw?()
+    }
+
+    public func setSelectionFillColor(_ hex: String) {
+        guard !selectedItemIDs.isEmpty else { return }
+        pushUndoSnapshot()
+        for idx in project.items.indices where selectedItemIDs.contains(project.items[idx].id) && !project.items[idx].isLocked {
+            project.items[idx].colorHex = hex
+        }
+        scheduleSave()
+        onCanvasNeedsRedraw?()
+    }
+
+    public func setSelectionStrokeColor(_ hex: String) {
+        guard hasSelection else { return }
+        pushUndoSnapshot()
+        for idx in project.items.indices where selectedItemIDs.contains(project.items[idx].id) && !project.items[idx].isLocked {
+            project.items[idx].strokeColorHex = hex
+        }
+        for idx in project.connections.indices where selectedConnectionIDs.contains(project.connections[idx].id) {
+            project.connections[idx].colorHex = hex
+        }
+        for idx in project.strokes.indices where selectedStrokeIDs.contains(project.strokes[idx].id) {
+            project.strokes[idx].colorHex = hex
+        }
+        scheduleSave()
+        onCanvasNeedsRedraw?()
+    }
+
+    public func setSelectionFillOpacity(_ opacity: Double, recordUndo: Bool = false) {
+        let clamped = min(max(opacity, 0.0), 1.0)
+        guard !selectedItemIDs.isEmpty else { return }
+        if recordUndo { pushUndoSnapshot() }
+        for idx in project.items.indices where selectedItemIDs.contains(project.items[idx].id) && !project.items[idx].isLocked {
+            project.items[idx].fillOpacity = clamped
+        }
+        scheduleSave()
+        onCanvasNeedsRedraw?()
+    }
+
+    public func setSelectionBackgroundImage(from url: URL) {
+        guard !selectedItemIDs.isEmpty, !isDemoMode,
+              let filename = try? store.importAsset(from: url, intoProjectID: project.id) else {
+            return
+        }
+        pushUndoSnapshot()
+        for idx in project.items.indices where selectedItemIDs.contains(project.items[idx].id) && !project.items[idx].isLocked {
+            if project.items[idx].kind == .shape || project.items[idx].kind == .frame {
+                project.items[idx].backgroundImageFilename = filename
+            }
+        }
+        scheduleSave()
+        onCanvasNeedsRedraw?()
+    }
+
+    public func clearSelectionBackgroundImage() {
+        guard !selectedItemIDs.isEmpty else { return }
+        pushUndoSnapshot()
+        for idx in project.items.indices where selectedItemIDs.contains(project.items[idx].id) && !project.items[idx].isLocked {
+            project.items[idx].backgroundImageFilename = nil
+        }
+        scheduleSave()
+        onCanvasNeedsRedraw?()
+    }
+
+    /// Returns the 0-based Z-order rank (0 = furthest back, count-1 = frontmost) of the primary selected item.
+    public var selectionLayerRank: Int {
+        let ordered = project.items.filter { !$0.isHidden }.sorted { $0.zIndex < $1.zIndex }
+        guard let targetID = selectedItemIDs.first,
+              let idx = ordered.firstIndex(where: { $0.id == targetID }) else {
+            return 0
+        }
+        return idx
+    }
+
+    public var visibleLayerCount: Int {
+        project.items.filter { !$0.isHidden }.count
+    }
+
+    /// Smoothly moves the selected item(s) to an exact target Z-order rank `0...(count-1)` (driven by the animated layer slider).
+    public func setSelectionLayerRank(_ targetRank: Int, recordUndo: Bool = false) {
+        guard !selectedItemIDs.isEmpty else { return }
+        let visible = project.items.filter { !$0.isHidden }.sorted { $0.zIndex < $1.zIndex }
+        guard visible.count >= 2 else { return }
+
+        let selectedOrdered = visible.filter { selectedItemIDs.contains($0.id) }
+        let unselectedOrdered = visible.filter { !selectedItemIDs.contains($0.id) }
+        guard !selectedOrdered.isEmpty else { return }
+
+        let clampedRank = min(max(targetRank, 0), unselectedOrdered.count)
+        var rebuilt: [BoardItem] = []
+        rebuilt.reserveCapacity(visible.count)
+        rebuilt.append(contentsOf: unselectedOrdered.prefix(clampedRank))
+        rebuilt.append(contentsOf: selectedOrdered)
+        rebuilt.append(contentsOf: unselectedOrdered.dropFirst(clampedRank))
+
+        // Only mutate when order actually changes
+        let oldOrder = visible.map(\.id)
+        let newOrder = rebuilt.map(\.id)
+        guard oldOrder != newOrder else { return }
+
+        if recordUndo { pushUndoSnapshot() }
+        reassignSequentialZIndices(rebuilt)
     }
 
     public func showTemporaryStatus(_ message: String) {
@@ -153,8 +519,12 @@ public final class BoardController: ObservableObject {
     public var activeStrokeWidth: Double {
         get { preferences.activeStrokeWidth }
         set {
-            preferences.activeStrokeWidth = min(max(newValue, 1.0), 18.0)
+            let clamped = min(max(newValue, 1.0), 18.0)
+            preferences.activeStrokeWidth = clamped
             if !isDemoMode { store.savePreferences(preferences) }
+            if selectionSupportsStrokeWidth {
+                setSelectionStrokeWidth(clamped, recordUndo: false)
+            }
         }
     }
 
@@ -400,6 +770,7 @@ public final class BoardController: ObservableObject {
         for item in project.items {
             if let f = item.mediaAssetFilename { referenced.insert(f) }
             if let p = item.pairedVideoFilename { referenced.insert(p) }
+            if let bg = item.backgroundImageFilename { referenced.insert(bg) }
         }
         var removedCount = 0
         if let files = try? FileManager.default.contentsOfDirectory(at: assetsDir, includingPropertiesForKeys: nil) {

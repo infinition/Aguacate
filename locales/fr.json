@@ -190,5 +190,50 @@
   "settings.language": "Langue",
   "settings.language.system": "Système",
   "settings.language.en": "English",
-  "settings.language.fr": "Français"
+  "settings.language.fr": "Français",
+
+  "storage.title": "Stockage",
+  "storage.local": "Local",
+  "storage.choose_folder": "Dossier...",
+  "storage.select_prompt": "Choisir",
+  "storage.reveal": "Afficher dans le Finder",
+  "storage.switched": "Stockage des projets déplacé vers {location}.",
+
+  "shape.rounded": "Arrondi",
+  "shape.rectangle": "Carré",
+  "shape.ellipse": "Ellipse",
+  "shape.diamond": "Losange",
+  "shape.pill": "Pilule",
+
+  "arrow.curve": "Courbe",
+  "arrow.curved": "Courbe",
+  "arrow.straight": "Droite",
+  "arrow.elbow": "Coude",
+  "arrow.style": "Style de trait",
+  "arrow.solid": "Plein",
+  "arrow.dashed": "Pointillé",
+  "arrow.both": "Double",
+  "arrow.start_head": "Embout début (Flèche / Point / Losange / Aucun)",
+  "arrow.end_head": "Embout fin (Flèche / Point / Losange / Aucun)",
+  "arrow.reverse": "Inverser le sens de la flèche",
+
+  "inspector.text_size": "Taille du texte",
+  "inspector.stroke_width": "Épaisseur du trait / contour",
+  "inspector.depth_slider": "Ordre de plan (Arrière vers Avant)",
+  "inspector.fill": "Fond",
+  "inspector.fill_title": "Fond de forme / cadre",
+  "inspector.fill_tooltip": "Couleur de fond, opacité et image de fond",
+  "inspector.fill_opacity": "Opacité du fond",
+  "inspector.stroke_color": "Couleur du contour",
+  "inspector.bg_image": "Image de fond...",
+  "inspector.bg_image_clear": "Retirer",
+
+  "sketch.title": "Style de trait",
+  "sketch.tooltip": "Basculer le style de trait façon Excalidraw (Net / Croquis / Brut)",
+  "sketch.clean": "Net",
+  "sketch.sketchy": "Croquis",
+  "sketch.rough": "Brut",
+
+  "gesture.undo_tap": "Annuler (tap 2 doigts)",
+  "gesture.redo_tap": "Rétablir (tap 3 doigts)"
 }

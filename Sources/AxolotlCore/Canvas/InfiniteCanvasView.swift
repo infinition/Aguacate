@@ -57,6 +57,13 @@ public final class InfiniteCanvasView: NSView {
         let snapshot: SelectionSnapshot
     }
 
+    private struct SnapCandidate {
+        let itemID: String
+        let anchor: ConnectionAnchor
+        let point: CGPoint
+        let normal: CGPoint
+    }
+
     private enum DragMode {
         case none
         case panning(startView: CGPoint, startViewport: CanvasViewport)
@@ -64,7 +71,8 @@ public final class InfiniteCanvasView: NSView {
         case resizingItem(id: String, handle: HandleKind, startWorld: CGPoint, initialItem: BoardItem, didRecordUndo: Bool)
         case rotatingItem(id: String, startAngleRad: Double, initialRotation: Double, didRecordUndo: Bool)
         case marquee(startWorld: CGPoint, currentWorld: CGPoint)
-        case drawingArrow(fromItemID: String?, startWorld: CGPoint, currentWorld: CGPoint)
+        case drawingArrow(fromItemID: String?, fromAnchor: ConnectionAnchor, startWorld: CGPoint, currentWorld: CGPoint)
+        case reconnectingArrow(connID: String, isStartEnd: Bool, didRecordUndo: Bool)
         case drawingInk(points: [InkPoint])
         case creatingBox(kind: BoardItemKind, startWorld: CGPoint, currentWorld: CGPoint)
     }
@@ -81,9 +89,20 @@ public final class InfiniteCanvasView: NSView {
     private var dragMode: DragMode = .none
     private var modalTransform: ModalTransformState?
     private var cropSession: CropSession?
+    private var activeArrowSnap: SnapCandidate?
+    private var hoveredSnapItemID: String?
     private var liveRotationBadge: (text: String, viewPoint: CGPoint)?
     private var lastMouseViewPoint: CGPoint = .zero
     private var contextMenuWorldPoint: CGPoint = .zero
+
+    // Procreate-style trackpad 2-finger tap (Undo) / 3-finger tap (Redo) state
+    private struct TrackpadTapTracker {
+        var startTime: TimeInterval = 0
+        var maxTouchCount: Int = 0
+        var startPositions: [ObjectIdentifier: NSPoint] = [:]
+        var invalidated: Bool = false
+    }
+    private var tapTracker: TrackpadTapTracker?
 
     // Hover media playback (strictly one active player at a time, zero idle CPU)
     private var hoveredItemID: String?
@@ -327,9 +346,84 @@ public final class InfiniteCanvasView: NSView {
         needsDisplay = true
     }
 
-    // MARK: - Trackpad Pinch & Two-Finger Pan
+    // MARK: - Trackpad Pinch, Two-Finger Pan & Procreate 2/3-Finger Tap (Undo/Redo)
+
+    public override func touchesBegan(with event: NSEvent) {
+        let touches = event.touches(matching: .touching, in: self)
+        guard !touches.isEmpty else { return }
+
+        if tapTracker == nil {
+            var starts: [ObjectIdentifier: NSPoint] = [:]
+            for t in touches {
+                starts[ObjectIdentifier(t.identity as AnyObject)] = t.normalizedPosition
+            }
+            tapTracker = TrackpadTapTracker(
+                startTime: event.timestamp,
+                maxTouchCount: touches.count,
+                startPositions: starts,
+                invalidated: false
+            )
+        } else if var tracker = tapTracker {
+            tracker.maxTouchCount = max(tracker.maxTouchCount, touches.count)
+            for t in touches {
+                let key = ObjectIdentifier(t.identity as AnyObject)
+                if tracker.startPositions[key] == nil {
+                    tracker.startPositions[key] = t.normalizedPosition
+                }
+            }
+            if tracker.maxTouchCount > 3 {
+                tracker.invalidated = true
+            }
+            tapTracker = tracker
+        }
+    }
+
+    public override func touchesMoved(with event: NSEvent) {
+        guard var tracker = tapTracker, !tracker.invalidated else { return }
+        let touches = event.touches(matching: .touching, in: self)
+        for t in touches {
+            let key = ObjectIdentifier(t.identity as AnyObject)
+            if let origin = tracker.startPositions[key] {
+                let dist = hypot(t.normalizedPosition.x - origin.x, t.normalizedPosition.y - origin.y)
+                if dist > 0.042 {
+                    tracker.invalidated = true
+                    break
+                }
+            }
+        }
+        tapTracker = tracker
+    }
+
+    public override func touchesEnded(with event: NSEvent) {
+        guard let tracker = tapTracker else { return }
+        let remaining = event.touches(matching: .touching, in: self)
+        guard remaining.isEmpty else { return }
+        tapTracker = nil
+
+        let duration = event.timestamp - tracker.startTime
+        guard !tracker.invalidated, duration >= 0.015, duration <= 0.28, inlineEditorContainer == nil else {
+            return
+        }
+
+        if tracker.maxTouchCount == 2 {
+            if controller.canUndo {
+                controller.undo()
+                controller.showTemporaryStatus(L10n.shared.t("gesture.undo_tap"))
+            }
+        } else if tracker.maxTouchCount == 3 {
+            if controller.canRedo {
+                controller.redo()
+                controller.showTemporaryStatus(L10n.shared.t("gesture.redo_tap"))
+            }
+        }
+    }
+
+    public override func touchesCancelled(with event: NSEvent) {
+        tapTracker = nil
+    }
 
     public override func magnify(with event: NSEvent) {
+        tapTracker?.invalidated = true
         let anchor = convert(event.locationInWindow, from: nil)
         let factor = max(0.5, 1.0 + Double(event.magnification))
         controller.signalCanvasNavigation()
@@ -337,6 +431,7 @@ public final class InfiniteCanvasView: NSView {
     }
 
     public override func scrollWheel(with event: NSEvent) {
+        tapTracker?.invalidated = true
         let anchor = convert(event.locationInWindow, from: nil)
         controller.signalCanvasNavigation()
         let isZoomGesture = event.modifierFlags.contains(.command)
@@ -1323,6 +1418,18 @@ public final class InfiniteCanvasView: NSView {
             return
         }
 
+        // Highlight magnetic side anchors while Arrow tool is active
+        if controller.activeTool == .arrow {
+            let snap = findMagneticSnap(atWorldPoint: worldPt, excludingItemID: nil)
+            activeArrowSnap = snap
+            hoveredSnapItemID = snap?.itemID ?? topItem(at: worldPt)?.id
+            needsDisplay = true
+        } else if activeArrowSnap != nil || hoveredSnapItemID != nil {
+            activeArrowSnap = nil
+            hoveredSnapItemID = nil
+            needsDisplay = true
+        }
+
         updateCursor(atViewPoint: viewPt)
         updateHoverMediaTarget(atWorldPoint: worldPt)
     }
@@ -1364,6 +1471,7 @@ public final class InfiniteCanvasView: NSView {
     }
 
     public override func mouseDown(with event: NSEvent) {
+        tapTracker?.invalidated = true
         window?.makeFirstResponder(self)
 
         // Interactive Crop Mode click handling
@@ -1426,8 +1534,17 @@ public final class InfiniteCanvasView: NSView {
         }
 
         if controller.activeTool == .arrow {
-            let hitItem = topItem(at: worldPt)
-            dragMode = .drawingArrow(fromItemID: hitItem?.id, startWorld: worldPt, currentWorld: worldPt)
+            if let snap = findMagneticSnap(atWorldPoint: worldPt, excludingItemID: nil) {
+                dragMode = .drawingArrow(fromItemID: snap.itemID, fromAnchor: snap.anchor, startWorld: snap.point, currentWorld: snap.point)
+                activeArrowSnap = snap
+                hoveredSnapItemID = snap.itemID
+            } else if let hitItem = topItem(at: worldPt) {
+                let nearest = BoardLayoutEngine.nearestAnchor(for: hitItem, to: worldPt)
+                dragMode = .drawingArrow(fromItemID: hitItem.id, fromAnchor: nearest.anchor, startWorld: nearest.point, currentWorld: nearest.point)
+                hoveredSnapItemID = hitItem.id
+            } else {
+                dragMode = .drawingArrow(fromItemID: nil, fromAnchor: .auto, startWorld: worldPt, currentWorld: worldPt)
+            }
             needsDisplay = true
             return
         }
@@ -1509,6 +1626,13 @@ public final class InfiniteCanvasView: NSView {
             return
         case .select, .hand, .pen, .arrow:
             break
+        }
+
+        // PRIORITY 0: Hit-test start/end handles on selected diagram arrows so users can re-snap them anytime
+        if let (connID, isStartEnd) = hitTestSelectedArrowEndpoint(atViewPoint: viewPt) {
+            dragMode = .reconnectingArrow(connID: connID, isStartEnd: isStartEnd, didRecordUndo: false)
+            needsDisplay = true
+            return
         }
 
         // PRIORITY 1: Hit-test resize & rotation handles on selected items FIRST
@@ -1755,8 +1879,51 @@ public final class InfiniteCanvasView: NSView {
             )
             needsDisplay = true
 
-        case .drawingArrow(let fromID, let startWorld, _):
-            dragMode = .drawingArrow(fromItemID: fromID, startWorld: startWorld, currentWorld: worldPt)
+        case .drawingArrow(let fromID, let fromAnchor, let startWorld, _):
+            let snap = findMagneticSnap(atWorldPoint: worldPt, excludingItemID: fromID)
+            activeArrowSnap = snap
+            hoveredSnapItemID = snap?.itemID ?? topItem(at: worldPt)?.id
+            let targetPt = snap?.point ?? worldPt
+            dragMode = .drawingArrow(fromItemID: fromID, fromAnchor: fromAnchor, startWorld: startWorld, currentWorld: targetPt)
+            needsDisplay = true
+
+        case .reconnectingArrow(let connID, let isStartEnd, let didRecordUndo):
+            if !didRecordUndo {
+                controller.pushUndoSnapshot()
+                dragMode = .reconnectingArrow(connID: connID, isStartEnd: isStartEnd, didRecordUndo: true)
+            }
+            if let idx = controller.project.connections.firstIndex(where: { $0.id == connID }) {
+                let otherItemID = isStartEnd ? controller.project.connections[idx].toItemID : controller.project.connections[idx].fromItemID
+                let snap = findMagneticSnap(atWorldPoint: worldPt, excludingItemID: otherItemID)
+                activeArrowSnap = snap
+                hoveredSnapItemID = snap?.itemID ?? topItem(at: worldPt)?.id
+
+                if isStartEnd {
+                    if let snap {
+                        controller.project.connections[idx].fromItemID = snap.itemID
+                        controller.project.connections[idx].fromAnchor = snap.anchor
+                        controller.project.connections[idx].startX = Double(snap.point.x)
+                        controller.project.connections[idx].startY = Double(snap.point.y)
+                    } else {
+                        controller.project.connections[idx].fromItemID = nil
+                        controller.project.connections[idx].fromAnchor = .auto
+                        controller.project.connections[idx].startX = Double(worldPt.x)
+                        controller.project.connections[idx].startY = Double(worldPt.y)
+                    }
+                } else {
+                    if let snap {
+                        controller.project.connections[idx].toItemID = snap.itemID
+                        controller.project.connections[idx].toAnchor = snap.anchor
+                        controller.project.connections[idx].endX = Double(snap.point.x)
+                        controller.project.connections[idx].endY = Double(snap.point.y)
+                    } else {
+                        controller.project.connections[idx].toItemID = nil
+                        controller.project.connections[idx].toAnchor = .auto
+                        controller.project.connections[idx].endX = Double(worldPt.x)
+                        controller.project.connections[idx].endY = Double(worldPt.y)
+                    }
+                }
+            }
             needsDisplay = true
 
         case .drawingInk(var points):
@@ -1794,25 +1961,57 @@ public final class InfiniteCanvasView: NSView {
 
         case .movingSelection(_, _, let didRecordUndo),
              .resizingItem(_, _, _, _, let didRecordUndo),
-             .rotatingItem(_, _, _, let didRecordUndo):
+             .rotatingItem(_, _, _, let didRecordUndo),
+             .reconnectingArrow(_, _, let didRecordUndo):
+            activeArrowSnap = nil
+            hoveredSnapItemID = nil
             if didRecordUndo {
                 controller.scheduleSave()
             }
 
-        case .drawingArrow(let fromID, let startWorld, _):
-            let toItem = topItem(at: worldPt)
-            let toID = (toItem?.id != fromID) ? toItem?.id : nil
-            let dist = hypot(worldPt.x - startWorld.x, worldPt.y - startWorld.y)
+        case .drawingArrow(let fromID, let fromAnchor, let startWorld, let curWorld):
+            let snap = findMagneticSnap(atWorldPoint: worldPt, excludingItemID: fromID)
+            let toItem = snap == nil ? topItem(at: worldPt) : nil
+            let toID: String?
+            let toAnchor: ConnectionAnchor
+            let finalEnd: CGPoint
+            if let snap {
+                toID = snap.itemID
+                toAnchor = snap.anchor
+                finalEnd = snap.point
+            } else if let hit = toItem, hit.id != fromID {
+                let nearest = BoardLayoutEngine.nearestAnchor(for: hit, to: worldPt)
+                toID = hit.id
+                toAnchor = nearest.anchor
+                finalEnd = nearest.point
+            } else {
+                toID = nil
+                toAnchor = .auto
+                finalEnd = curWorld
+            }
+            activeArrowSnap = nil
+            hoveredSnapItemID = nil
+
+            let dist = hypot(finalEnd.x - startWorld.x, finalEnd.y - startWorld.y)
             if dist >= 12 || (fromID != nil && toID != nil) {
                 let conn = BoardConnection(
                     fromItemID: fromID,
                     toItemID: toID,
+                    fromAnchor: fromAnchor,
+                    toAnchor: toAnchor,
                     startX: Double(startWorld.x),
                     startY: Double(startWorld.y),
-                    endX: Double(worldPt.x),
-                    endY: Double(worldPt.y),
+                    endX: Double(finalEnd.x),
+                    endY: Double(finalEnd.y),
                     colorHex: controller.activeColorHex,
-                    lineWidth: max(2.0, min(controller.activeStrokeWidth, 6.0))
+                    lineWidth: max(1.5, min(controller.activeStrokeWidth, 12.0)),
+                    style: controller.activeConnectionStyle,
+                    curveStyle: controller.activeConnectionCurve,
+                    sketchStyle: controller.activeSketchStyle,
+                    hasEndArrow: controller.activeEndHead != .none,
+                    hasStartArrow: controller.activeStartHead != .none,
+                    startHead: controller.activeStartHead,
+                    endHead: controller.activeEndHead
                 )
                 controller.addConnection(conn)
             }
@@ -1846,6 +2045,7 @@ public final class InfiniteCanvasView: NSView {
                 height: Double(rect.height),
                 colorHex: kind == .frame ? controller.activeColorHex : "#242B3D",
                 strokeColorHex: controller.activeColorHex,
+                sketchStyle: controller.activeSketchStyle,
                 title: kind == .frame ? L10n.shared.t("item.frame_default_title") : L10n.shared.t("item.shape_default_title"),
                 shapeKind: controller.activeShapeKind
             )
@@ -2384,14 +2584,60 @@ public final class InfiniteCanvasView: NSView {
         return sorted.first { BoardLayoutEngine.contains(worldPoint: worldPoint, in: $0) }
     }
 
+    private func findMagneticSnap(atWorldPoint worldPt: CGPoint, excludingItemID: String?) -> SnapCandidate? {
+        let snapDistWorld: CGFloat = 24.0 / max(CGFloat(controller.project.viewport.zoom), 0.25)
+        let visibleItems = controller.project.items
+            .filter { !$0.isHidden && $0.id != excludingItemID }
+            .sorted { $0.zIndex > $1.zIndex }
+
+        // First check explicit proximity to any cardinal edge anchor across items
+        var best: (candidate: SnapCandidate, dist: CGFloat)?
+        for item in visibleItems {
+            for entry in BoardLayoutEngine.edgeAnchors(for: item) {
+                let d = hypot(entry.point.x - worldPt.x, entry.point.y - worldPt.y)
+                if d <= snapDistWorld && (best == nil || d < best!.dist) {
+                    best = (SnapCandidate(itemID: item.id, anchor: entry.anchor, point: entry.point, normal: entry.normal), d)
+                }
+            }
+        }
+        if let best { return best.candidate }
+
+        // If cursor is inside an item, snap to its nearest outer side anchor
+        if let hit = visibleItems.first(where: { BoardLayoutEngine.contains(worldPoint: worldPt, in: $0) }) {
+            let nearest = BoardLayoutEngine.nearestAnchor(for: hit, to: worldPt)
+            return SnapCandidate(itemID: hit.id, anchor: nearest.anchor, point: nearest.point, normal: nearest.normal)
+        }
+        return nil
+    }
+
+    private func hitTestSelectedArrowEndpoint(atViewPoint viewPt: CGPoint) -> (String, Bool)? {
+        let vp = controller.project.viewport
+        let itemsByID = Dictionary(uniqueKeysWithValues: controller.project.items.map { ($0.id, $0) })
+        for conn in controller.project.connections where controller.selectedConnectionIDs.contains(conn.id) {
+            let geom = resolvedConnectionGeometry(for: conn, itemsByID: itemsByID)
+            let va = CanvasMath.worldToView(geom.start, viewport: vp)
+            let vb = CanvasMath.worldToView(geom.end, viewport: vp)
+            if hypot(viewPt.x - vb.x, viewPt.y - vb.y) <= 13.0 {
+                return (conn.id, false)
+            }
+            if hypot(viewPt.x - va.x, viewPt.y - va.y) <= 13.0 {
+                return (conn.id, true)
+            }
+        }
+        return nil
+    }
+
     private func connectionHit(atWorldPoint pt: CGPoint) -> BoardConnection? {
         let itemsByID = Dictionary(uniqueKeysWithValues: controller.project.items.map { ($0.id, $0) })
-        let threshold: CGFloat = 10.0 / max(CGFloat(controller.project.viewport.zoom), 0.25)
+        let threshold: CGFloat = 11.0 / max(CGFloat(controller.project.viewport.zoom), 0.25)
 
         for conn in controller.project.connections {
-            let (a, b) = resolvedEndpoints(for: conn, itemsByID: itemsByID)
-            if distanceFromPoint(pt, toSegment: (a, b)) <= threshold {
-                return conn
+            let geom = resolvedConnectionGeometry(for: conn, itemsByID: itemsByID)
+            let polyline = sampledConnectionPolyline(geom: geom, curveStyle: conn.curveStyle)
+            for i in 1..<polyline.count {
+                if distanceFromPoint(pt, toSegment: (polyline[i - 1], polyline[i])) <= threshold {
+                    return conn
+                }
             }
         }
         return nil
@@ -2422,16 +2668,103 @@ public final class InfiniteCanvasView: NSView {
         return hypot(p.x - proj.x, p.y - proj.y)
     }
 
-    private func resolvedEndpoints(for conn: BoardConnection, itemsByID: [String: BoardItem]) -> (CGPoint, CGPoint) {
+    private struct ConnectionGeometry {
+        let start: CGPoint
+        let end: CGPoint
+        let startNormal: CGPoint
+        let endNormal: CGPoint
+    }
+
+    private func resolvedConnectionGeometry(for conn: BoardConnection, itemsByID: [String: BoardItem]) -> ConnectionGeometry {
         let fromItem = conn.fromItemID.flatMap { itemsByID[$0] }
         let toItem = conn.toItemID.flatMap { itemsByID[$0] }
 
-        if let a = fromItem, let b = toItem {
-            return CanvasMath.edgeEndpoints(from: BoardLayoutEngine.worldAABB(of: a), to: BoardLayoutEngine.worldAABB(of: b))
+        let targetForFrom: CGPoint = {
+            if let b = toItem {
+                if conn.toAnchor != .auto {
+                    return BoardLayoutEngine.resolvedAnchor(for: b, anchor: conn.toAnchor, towardPoint: .zero).point
+                }
+                return CGPoint(x: b.frame.midX, y: b.frame.midY)
+            }
+            return CGPoint(x: conn.endX, y: conn.endY)
+        }()
+
+        let startAnchor: (point: CGPoint, normal: CGPoint) = {
+            if let a = fromItem {
+                return BoardLayoutEngine.resolvedAnchor(for: a, anchor: conn.fromAnchor, towardPoint: targetForFrom)
+            }
+            let p = CGPoint(x: conn.startX, y: conn.startY)
+            let dx = targetForFrom.x - p.x
+            let dy = targetForFrom.y - p.y
+            let len = max(hypot(dx, dy), 1.0)
+            return (p, CGPoint(x: dx / len, y: dy / len))
+        }()
+
+        let endAnchor: (point: CGPoint, normal: CGPoint) = {
+            if let b = toItem {
+                return BoardLayoutEngine.resolvedAnchor(for: b, anchor: conn.toAnchor, towardPoint: startAnchor.point)
+            }
+            let p = CGPoint(x: conn.endX, y: conn.endY)
+            let dx = startAnchor.point.x - p.x
+            let dy = startAnchor.point.y - p.y
+            let len = max(hypot(dx, dy), 1.0)
+            return (p, CGPoint(x: dx / len, y: dy / len))
+        }()
+
+        return ConnectionGeometry(
+            start: startAnchor.point,
+            end: endAnchor.point,
+            startNormal: startAnchor.normal,
+            endNormal: endAnchor.normal
+        )
+    }
+
+    private func resolvedEndpoints(for conn: BoardConnection, itemsByID: [String: BoardItem]) -> (CGPoint, CGPoint) {
+        let g = resolvedConnectionGeometry(for: conn, itemsByID: itemsByID)
+        return (g.start, g.end)
+    }
+
+    private func bezierControlPoints(for geom: ConnectionGeometry) -> (c1: CGPoint, c2: CGPoint) {
+        let dist = hypot(geom.end.x - geom.start.x, geom.end.y - geom.start.y)
+        let handleLen = min(max(dist * 0.36, 32.0), 180.0)
+        let c1 = CGPoint(x: geom.start.x + geom.startNormal.x * handleLen, y: geom.start.y + geom.startNormal.y * handleLen)
+        let c2 = CGPoint(x: geom.end.x + geom.endNormal.x * handleLen, y: geom.end.y + geom.endNormal.y * handleLen)
+        return (c1, c2)
+    }
+
+    private func elbowWaypoints(for geom: ConnectionGeometry) -> [CGPoint] {
+        let a = geom.start
+        let b = geom.end
+        let horizontalStart = abs(geom.startNormal.x) >= abs(geom.startNormal.y)
+        if horizontalStart {
+            let midX = (a.x + b.x) / 2.0
+            return [a, CGPoint(x: midX, y: a.y), CGPoint(x: midX, y: b.y), b]
+        } else {
+            let midY = (a.y + b.y) / 2.0
+            return [a, CGPoint(x: a.x, y: midY), CGPoint(x: b.x, y: midY), b]
         }
-        let start = fromItem.map { CGPoint(x: $0.frame.midX, y: $0.frame.midY) } ?? CGPoint(x: conn.startX, y: conn.startY)
-        let end = toItem.map { CGPoint(x: $0.frame.midX, y: $0.frame.midY) } ?? CGPoint(x: conn.endX, y: conn.endY)
-        return (start, end)
+    }
+
+    private func sampledConnectionPolyline(geom: ConnectionGeometry, curveStyle: ConnectionCurveStyle) -> [CGPoint] {
+        switch curveStyle {
+        case .straight:
+            return [geom.start, geom.end]
+        case .elbow:
+            return elbowWaypoints(for: geom)
+        case .curved:
+            let (c1, c2) = bezierControlPoints(for: geom)
+            let steps = 16
+            var pts: [CGPoint] = []
+            pts.reserveCapacity(steps + 1)
+            for i in 0...steps {
+                let t = CGFloat(i) / CGFloat(steps)
+                let mt = 1.0 - t
+                let x = mt * mt * mt * geom.start.x + 3 * mt * mt * t * c1.x + 3 * mt * t * t * c2.x + t * t * t * geom.end.x
+                let y = mt * mt * mt * geom.start.y + 3 * mt * mt * t * c1.y + 3 * mt * t * t * c2.y + t * t * t * geom.end.y
+                pts.append(CGPoint(x: x, y: y))
+            }
+            return pts
+        }
     }
 
     private func normalizedRect(from a: CGPoint, to b: CGPoint) -> CGRect {
@@ -2463,13 +2796,11 @@ public final class InfiniteCanvasView: NSView {
             drawItem(item, viewport: vp, cg: cg)
         }
 
-        // 4. Diagram Arrows / Connections
+        // 4. Diagram Arrows / Connections (Edge-snapped Curved, Straight, or Elbow)
         for conn in project.connections {
-            let (wa, wb) = resolvedEndpoints(for: conn, itemsByID: itemsByID)
-            let va = CanvasMath.worldToView(wa, viewport: vp)
-            let vb = CanvasMath.worldToView(wb, viewport: vp)
+            let geom = resolvedConnectionGeometry(for: conn, itemsByID: itemsByID)
             let isSelected = controller.selectedConnectionIDs.contains(conn.id)
-            drawArrow(from: va, to: vb, conn: conn, isSelected: isSelected, zoom: CGFloat(vp.zoom), cg: cg)
+            drawArrow(geom: geom, conn: conn, viewport: vp, isSelected: isSelected, cg: cg)
         }
 
         // 5. Pressure-Sensitive Ink Strokes
@@ -2478,9 +2809,12 @@ public final class InfiniteCanvasView: NSView {
             drawInkStroke(stroke, viewport: vp, isSelected: isSelected, cg: cg)
         }
 
-        // 6. Screen-Space Selection Handles (constant crisp size at any zoom)
+        // 6. Screen-Space Selection Handles & Magnetic Edge Snap Anchors
         for item in sortedItems where controller.selectedItemIDs.contains(item.id) {
             drawSelectionHandles(for: item, cg: cg)
+        }
+        if let snapItemID = hoveredSnapItemID, let item = itemsByID[snapItemID] {
+            drawMagneticAnchors(for: item, activeSnap: activeArrowSnap, viewport: vp, cg: cg)
         }
 
         // 7. Active Drag Previews
@@ -2488,11 +2822,25 @@ public final class InfiniteCanvasView: NSView {
         case .drawingInk(let points):
             let preview = InkStroke(points: points, colorHex: controller.activeColorHex, baseWidth: controller.activeStrokeWidth)
             drawInkStroke(preview, viewport: vp, isSelected: false, cg: cg)
-        case .drawingArrow(_, let startW, let curW):
-            let va = CanvasMath.worldToView(startW, viewport: vp)
-            let vb = CanvasMath.worldToView(curW, viewport: vp)
-            let temp = BoardConnection(colorHex: controller.activeColorHex, lineWidth: max(2.0, controller.activeStrokeWidth))
-            drawArrow(from: va, to: vb, conn: temp, isSelected: false, zoom: CGFloat(vp.zoom), cg: cg)
+        case .drawingArrow(let fromID, let fromAnchor, let startW, let curW):
+            let temp = BoardConnection(
+                fromItemID: fromID,
+                toItemID: activeArrowSnap?.itemID,
+                fromAnchor: fromAnchor,
+                toAnchor: activeArrowSnap?.anchor ?? .auto,
+                startX: Double(startW.x),
+                startY: Double(startW.y),
+                endX: Double(curW.x),
+                endY: Double(curW.y),
+                colorHex: controller.activeColorHex,
+                lineWidth: max(1.5, min(controller.activeStrokeWidth, 12.0)),
+                style: controller.activeConnectionStyle,
+                curveStyle: controller.activeConnectionCurve,
+                startHead: controller.activeStartHead,
+                endHead: controller.activeEndHead
+            )
+            let geom = resolvedConnectionGeometry(for: temp, itemsByID: itemsByID)
+            drawArrow(geom: geom, conn: temp, viewport: vp, isSelected: false, cg: cg)
         case .creatingBox(_, let startW, let curW):
             let vr = CanvasMath.worldRectToView(normalizedRect(from: startW, to: curW), viewport: vp)
             let c = AxolotlPalette.nsColor(fromHex: controller.activeColorHex)
@@ -2728,15 +3076,24 @@ public final class InfiniteCanvasView: NSView {
         switch item.kind {
         case .frame:
             let path = NSBezierPath(roundedRect: lr, xRadius: radius, yRadius: radius)
-            accent.withAlphaComponent(0.10).setFill()
-            path.fill()
-            accent.withAlphaComponent(isSelected ? 0.95 : 0.45).setStroke()
-            path.lineWidth = (isSelected ? 2.0 : 1.2) / max(zoom, 0.35)
-            path.stroke()
+            drawShapeFillAndBackgroundImage(item: item, path: path, rect: lr, zoom: zoom)
+            let baseStroke = CGFloat(item.strokeWidth ?? 1.5)
+            let strokeW = max(baseStroke, isSelected ? baseStroke + 0.8 : baseStroke) / max(zoom, 0.35)
+            strokeStyledPath(
+                path,
+                color: accent.withAlphaComponent(isSelected ? 0.95 : 0.65),
+                lineWidth: strokeW,
+                style: item.sketchStyle,
+                seedKey: item.id,
+                rect: lr,
+                shapeKind: .roundedRect,
+                cg: cg
+            )
 
             if !item.title.isEmpty {
+                let titleSize = CGFloat(item.fontSize ?? 13.0)
                 let attrs: [NSAttributedString.Key: Any] = [
-                    .font: NSFont.systemFont(ofSize: 13.0, weight: .semibold),
+                    .font: NSFont.systemFont(ofSize: titleSize, weight: .semibold),
                     .foregroundColor: accent.withAlphaComponent(0.95)
                 ]
                 (item.title as NSString).draw(at: NSPoint(x: lr.minX + 10, y: lr.minY + 8), withAttributes: attrs)
@@ -2744,17 +3101,26 @@ public final class InfiniteCanvasView: NSView {
 
         case .shape:
             let path = shapePath(kind: item.shapeKind, rect: lr)
-            AxolotlPalette.nsColor(fromHex: item.colorHex, alpha: 0.92).setFill()
-            path.fill()
-            accent.withAlphaComponent(isSelected ? 1.0 : 0.78).setStroke()
-            path.lineWidth = (isSelected ? 2.2 : 1.5) / max(zoom, 0.35)
-            path.stroke()
+            drawShapeFillAndBackgroundImage(item: item, path: path, rect: lr, zoom: zoom)
+            let baseStroke = CGFloat(item.strokeWidth ?? 1.8)
+            let strokeW = (isSelected ? baseStroke + 0.8 : baseStroke) / max(zoom, 0.35)
+            strokeStyledPath(
+                path,
+                color: accent.withAlphaComponent(isSelected ? 1.0 : 0.85),
+                lineWidth: strokeW,
+                style: item.sketchStyle,
+                seedKey: item.id,
+                rect: lr,
+                shapeKind: item.shapeKind,
+                cg: cg
+            )
 
             if !item.title.isEmpty {
                 let para = NSMutableParagraphStyle()
                 para.alignment = .center
+                let titleSize = CGFloat(item.fontSize ?? 13.0)
                 let attrs: [NSAttributedString.Key: Any] = [
-                    .font: NSFont.systemFont(ofSize: 13.0, weight: .semibold),
+                    .font: NSFont.systemFont(ofSize: titleSize, weight: .semibold),
                     .foregroundColor: AxolotlPalette.nsColor(fromHex: item.textColorHex),
                     .paragraphStyle: para
                 ]
@@ -2814,8 +3180,9 @@ public final class InfiniteCanvasView: NSView {
             }
             let textCol = AxolotlPalette.nsColor(fromHex: item.textColorHex)
             let content = item.textContent.isEmpty ? item.title : item.textContent
+            let ptSize = CGFloat(item.fontSize ?? 16.0)
             let attrs: [NSAttributedString.Key: Any] = [
-                .font: NSFont.systemFont(ofSize: 16.0, weight: .medium),
+                .font: NSFont.systemFont(ofSize: ptSize, weight: .medium),
                 .foregroundColor: textCol
             ]
             let textRect = lr.insetBy(dx: 4, dy: 4)
@@ -2869,23 +3236,24 @@ public final class InfiniteCanvasView: NSView {
 
     private func drawMarkdownCard(item: BoardItem, lr: CGRect, accent: NSColor) {
         let pad: CGFloat = 10
+        let bodyFontSize = CGFloat(item.fontSize ?? 11.5)
         var y = lr.minY + pad
 
         if !item.title.isEmpty {
+            let titleFontSize = bodyFontSize + 1.5
             let attrs: [NSAttributedString.Key: Any] = [
-                .font: NSFont.systemFont(ofSize: 13.0, weight: .semibold),
+                .font: NSFont.systemFont(ofSize: titleFontSize, weight: .semibold),
                 .foregroundColor: accent
             ]
-            (item.title as NSString).draw(in: CGRect(x: lr.minX + pad, y: y, width: lr.width - pad * 2, height: 20), withAttributes: attrs)
-            y += 22
+            (item.title as NSString).draw(in: CGRect(x: lr.minX + pad, y: y, width: lr.width - pad * 2, height: titleFontSize + 7), withAttributes: attrs)
+            y += titleFontSize + 9
         }
 
-        let cacheKey = "\(item.id)#\(item.textContent.hashValue)"
+        let cacheKey = "\(item.id)#\(item.textContent.hashValue)#\(Int(bodyFontSize * 10))"
         let rendered: NSAttributedString
         if let cached = markdownCache[cacheKey] {
             rendered = cached
         } else {
-            let bodyFontSize: CGFloat = 11.5
             let built = NSMutableAttributedString()
             for rawLine in item.textContent.components(separatedBy: .newlines) {
                 let line: String
@@ -2935,12 +3303,13 @@ public final class InfiniteCanvasView: NSView {
             drawButtonPill(text: L10n.shared.t("code.copy"), rect: copyRect, tint: accent)
         }
 
-        let cacheKey = "\(item.id)#\(item.textContent.hashValue)"
+        let codeFontSize = CGFloat(item.fontSize ?? 11.0)
+        let cacheKey = "\(item.id)#\(item.textContent.hashValue)#\(Int(codeFontSize * 10))"
         let highlighted: NSAttributedString
         if let cached = codeHighlightCache[cacheKey] {
             highlighted = cached
         } else {
-            let font = NSFont.monospacedSystemFont(ofSize: 11.0, weight: .regular)
+            let font = NSFont.monospacedSystemFont(ofSize: codeFontSize, weight: .regular)
             let built = highlightCode(item.textContent, font: font)
             codeHighlightCache[cacheKey] = built
             highlighted = built
@@ -2995,55 +3364,164 @@ public final class InfiniteCanvasView: NSView {
         return base
     }
 
-    private func drawArrow(from a: CGPoint, to b: CGPoint, conn: BoardConnection, isSelected: Bool, zoom: CGFloat, cg: CGContext) {
+    private func drawMagneticAnchors(for item: BoardItem, activeSnap: SnapCandidate?, viewport: CanvasViewport, cg: CGContext) {
+        let anchors = BoardLayoutEngine.edgeAnchors(for: item)
+        let accent = AxolotlPalette.nsColor(fromHex: "#F48FB1")
+        for entry in anchors {
+            let vPt = CanvasMath.worldToView(entry.point, viewport: viewport)
+            let isHot = (activeSnap?.itemID == item.id && activeSnap?.anchor == entry.anchor)
+            let r: CGFloat = isHot ? 13.0 : 8.5
+            let rect = CGRect(x: vPt.x - r / 2, y: vPt.y - r / 2, width: r, height: r)
+            (isHot ? accent : NSColor.white.withAlphaComponent(0.9)).setFill()
+            NSBezierPath(ovalIn: rect).fill()
+            (isHot ? NSColor.white : accent).setStroke()
+            let p = NSBezierPath(ovalIn: rect)
+            p.lineWidth = isHot ? 2.2 : 1.4
+            p.stroke()
+        }
+    }
+
+    private func drawArrow(geom: ConnectionGeometry, conn: BoardConnection, viewport: CanvasViewport, isSelected: Bool, cg: CGContext) {
+        let zoom = CGFloat(viewport.zoom)
         let color = AxolotlPalette.nsColor(fromHex: conn.colorHex)
+        let strokeCol = isSelected ? NSColor.white : color
         let width = max(1.2, CGFloat(conn.lineWidth) * zoom)
 
+        let va = CanvasMath.worldToView(geom.start, viewport: viewport)
+        let vb = CanvasMath.worldToView(geom.end, viewport: viewport)
+        let (wc1, wc2) = bezierControlPoints(for: geom)
+        let vc1 = CanvasMath.worldToView(wc1, viewport: viewport)
+        let vc2 = CanvasMath.worldToView(wc2, viewport: viewport)
+        let elbowView = elbowWaypoints(for: geom).map { CanvasMath.worldToView($0, viewport: viewport) }
+
+        func tracePath() {
+            switch conn.curveStyle {
+            case .straight:
+                cg.move(to: va)
+                cg.addLine(to: vb)
+            case .curved:
+                cg.move(to: va)
+                cg.addCurve(to: vb, control1: vc1, control2: vc2)
+            case .elbow:
+                guard let first = elbowView.first else { return }
+                cg.move(to: first)
+                for pt in elbowView.dropFirst() {
+                    cg.addLine(to: pt)
+                }
+            }
+        }
+
         cg.saveGState()
+        cg.setLineCap(.round)
+        cg.setLineJoin(.round)
+
         if isSelected {
             cg.setStrokeColor(NSColor.controlAccentColor.withAlphaComponent(0.45).cgColor)
             cg.setLineWidth(width + 6.0)
-            cg.setLineCap(.round)
-            cg.move(to: a)
-            cg.addLine(to: b)
+            tracePath()
             cg.strokePath()
         }
 
-        cg.setStrokeColor((isSelected ? NSColor.white : color).cgColor)
-        cg.setLineWidth(isSelected ? width + 1.2 : width)
-        cg.setLineCap(.round)
+        cg.setStrokeColor(strokeCol.cgColor)
+        cg.setLineWidth(isSelected ? width + 1.1 : width)
         if conn.style == .dashed {
             cg.setLineDash(phase: 0, lengths: [7 * zoom, 5 * zoom])
         }
-        cg.move(to: a)
-        cg.addLine(to: b)
-        cg.strokePath()
-
-        if conn.hasEndArrow {
-            drawArrowHead(tip: b, from: a, color: isSelected ? .white : color, size: max(8, 11 * zoom), cg: cg)
+        if conn.sketchStyle == .clean {
+            tracePath()
+            cg.strokePath()
+        } else {
+            let sampledWorld = sampledConnectionPolyline(geom: geom, curveStyle: conn.curveStyle)
+            let sampledView = sampledWorld.map { CanvasMath.worldToView($0, viewport: viewport) }
+            let amp: CGFloat = (conn.sketchStyle == .rough ? 3.2 : 1.5) * max(zoom, 0.5)
+            drawSketchyPolyline(sampledView, seedKey: conn.id, amplitude: amp, passes: 2, cg: cg)
         }
-        if conn.hasStartArrow {
-            drawArrowHead(tip: a, from: b, color: isSelected ? .white : color, size: max(8, 11 * zoom), cg: cg)
+        cg.setLineDash(phase: 0, lengths: [])
+
+        // Compute exact arrival tangents for arrowheads
+        let endFrom: CGPoint
+        let startFrom: CGPoint
+        switch conn.curveStyle {
+        case .straight:
+            endFrom = va
+            startFrom = vb
+        case .curved:
+            endFrom = vc2
+            startFrom = vc1
+        case .elbow:
+            endFrom = elbowView.count >= 2 ? elbowView[elbowView.count - 2] : va
+            startFrom = elbowView.count >= 2 ? elbowView[1] : vb
+        }
+
+        let headSize = max(8.0, (9.0 + CGFloat(conn.lineWidth) * 1.1) * zoom)
+        if conn.endHead != .none {
+            drawArrowHead(style: conn.endHead, tip: vb, from: endFrom, color: strokeCol, size: headSize, cg: cg)
+        }
+        if conn.startHead != .none {
+            drawArrowHead(style: conn.startHead, tip: va, from: startFrom, color: strokeCol, size: headSize, cg: cg)
         }
         cg.restoreGState()
 
+        // Draw re-snappable endpoint handles when arrow is selected
+        if isSelected {
+            for pt in [va, vb] {
+                let r = CGRect(x: pt.x - 5.5, y: pt.y - 5.5, width: 11, height: 11)
+                NSColor.white.setFill()
+                NSBezierPath(ovalIn: r).fill()
+                color.setStroke()
+                let p = NSBezierPath(ovalIn: r)
+                p.lineWidth = 2.0
+                p.stroke()
+            }
+        }
+
         if !conn.label.isEmpty {
-            let mid = CGPoint(x: (a.x + b.x) / 2.0, y: (a.y + b.y) / 2.0)
+            let mid: CGPoint
+            if conn.curveStyle == .curved {
+                // Exact cubic Bezier midpoint at t = 0.5
+                mid = CGPoint(
+                    x: 0.125 * va.x + 0.375 * vc1.x + 0.375 * vc2.x + 0.125 * vb.x,
+                    y: 0.125 * va.y + 0.375 * vc1.y + 0.375 * vc2.y + 0.125 * vb.y
+                )
+            } else {
+                mid = CGPoint(x: (va.x + vb.x) / 2.0, y: (va.y + vb.y) / 2.0)
+            }
             drawSmallPill(text: conn.label, at: CGPoint(x: mid.x - 24, y: mid.y - 10), bg: NSColor(calibratedRed: 0.11, green: 0.13, blue: 0.18, alpha: 0.92), fg: color)
         }
     }
 
-    private func drawArrowHead(tip: CGPoint, from tail: CGPoint, color: NSColor, size: CGFloat, cg: CGContext) {
+    private func drawArrowHead(style: ArrowHeadStyle, tip: CGPoint, from tail: CGPoint, color: NSColor, size: CGFloat, cg: CGContext) {
         let angle = atan2(tip.y - tail.y, tip.x - tail.x)
-        let wing: CGFloat = 0.45
-        let p1 = CGPoint(x: tip.x - size * cos(angle - wing), y: tip.y - size * sin(angle - wing))
-        let p2 = CGPoint(x: tip.x - size * cos(angle + wing), y: tip.y - size * sin(angle + wing))
         cg.setFillColor(color.cgColor)
-        cg.move(to: tip)
-        cg.addLine(to: p1)
-        cg.addLine(to: p2)
-        cg.closePath()
-        cg.fillPath()
+
+        switch style {
+        case .none:
+            return
+        case .arrow:
+            let wing: CGFloat = 0.44
+            let p1 = CGPoint(x: tip.x - size * cos(angle - wing), y: tip.y - size * sin(angle - wing))
+            let p2 = CGPoint(x: tip.x - size * cos(angle + wing), y: tip.y - size * sin(angle + wing))
+            cg.move(to: tip)
+            cg.addLine(to: p1)
+            cg.addLine(to: p2)
+            cg.closePath()
+            cg.fillPath()
+        case .dot:
+            let r = size * 0.42
+            cg.fillEllipse(in: CGRect(x: tip.x - r, y: tip.y - r, width: r * 2, height: r * 2))
+        case .diamond:
+            let half = size * 0.65
+            let back = CGPoint(x: tip.x - half * 2 * cos(angle), y: tip.y - half * 2 * sin(angle))
+            let mid = CGPoint(x: (tip.x + back.x) / 2, y: (tip.y + back.y) / 2)
+            let perpX = -sin(angle) * (half * 0.6)
+            let perpY = cos(angle) * (half * 0.6)
+            cg.move(to: tip)
+            cg.addLine(to: CGPoint(x: mid.x + perpX, y: mid.y + perpY))
+            cg.addLine(to: back)
+            cg.addLine(to: CGPoint(x: mid.x - perpX, y: mid.y - perpY))
+            cg.closePath()
+            cg.fillPath()
+        }
     }
 
     private func drawInkStroke(_ stroke: InkStroke, viewport: CanvasViewport, isSelected: Bool, cg: CGContext) {
@@ -3193,6 +3671,131 @@ public final class InfiniteCanvasView: NSView {
         ]
         let sz = (text as NSString).size(withAttributes: attrs)
         (text as NSString).draw(in: CGRect(x: rect.minX, y: rect.midY - sz.height / 2, width: rect.width, height: sz.height), withAttributes: attrs)
+    }
+
+    // MARK: - Shape Fill / Background Image & Excalidraw-Style Deterministic Sketch Rendering
+
+    private func drawShapeFillAndBackgroundImage(item: BoardItem, path: NSBezierPath, rect lr: CGRect, zoom: CGFloat) {
+        if item.fillOpacity > 0.005 {
+            AxolotlPalette.nsColor(fromHex: item.colorHex, alpha: CGFloat(item.fillOpacity)).setFill()
+            path.fill()
+        }
+        if let bgFilename = item.backgroundImageFilename {
+            let url = controller.store.assetURL(projectID: controller.project.id, filename: bgFilename)
+            let maxPx = Int(max(lr.width, lr.height) * max(zoom, 0.5) * 2.0)
+            let useGray = item.isGrayscale || controller.project.isGrayscaleCanvas
+            if let img = MediaLoader.shared.loadPreviewImage(url: url, kind: .image, maxPixelSize: maxPx, grayscale: useGray) {
+                NSGraphicsContext.saveGraphicsState()
+                path.addClip()
+                let drawRect = aspectFillRect(imageSize: img.size, in: lr)
+                let imgAlpha = CGFloat(max(item.fillOpacity, 0.15))
+                img.draw(in: drawRect, from: .zero, operation: .sourceOver, fraction: imgAlpha, respectFlipped: true, hints: nil)
+                NSGraphicsContext.restoreGraphicsState()
+            }
+        }
+    }
+
+    private func deterministicJitter(_ seed: UInt64, index: Int, amplitude: CGFloat) -> CGFloat {
+        var x = seed &+ UInt64(bitPattern: Int64(index)) &* 0x9E3779B97F4A7C15
+        x = (x ^ (x >> 30)) &* 0xBF58476D1CE4E5B9
+        x = (x ^ (x >> 27)) &* 0x94D049BB133111EB
+        x = x ^ (x >> 31)
+        let norm = Double(x % 10_000) / 5_000.0 - 1.0
+        return CGFloat(norm) * amplitude
+    }
+
+    private func seedHash(_ key: String) -> UInt64 {
+        var h: UInt64 = 14695981039346656037
+        for byte in key.utf8 {
+            h ^= UInt64(byte)
+            h = h &* 1099511628211
+        }
+        return h
+    }
+
+    private func drawSketchyPolyline(_ pts: [CGPoint], seedKey: String, amplitude: CGFloat, passes: Int, cg: CGContext) {
+        guard pts.count >= 2 else { return }
+        let baseSeed = seedHash(seedKey)
+        for pass in 0..<passes {
+            let seed = baseSeed &+ UInt64(pass) &* 7919
+            cg.move(to: CGPoint(
+                x: pts[0].x + deterministicJitter(seed, index: 0, amplitude: amplitude * 0.4),
+                y: pts[0].y + deterministicJitter(seed, index: 1, amplitude: amplitude * 0.4)
+            ))
+            for i in 1..<pts.count {
+                let p0 = pts[i - 1]
+                let p1 = pts[i]
+                let mid = CGPoint(
+                    x: (p0.x + p1.x) / 2.0 + deterministicJitter(seed, index: i * 4, amplitude: amplitude),
+                    y: (p0.y + p1.y) / 2.0 + deterministicJitter(seed, index: i * 4 + 1, amplitude: amplitude)
+                )
+                let endJitterScale: CGFloat = (i == pts.count - 1) ? 0.35 : 0.7
+                let endPt = CGPoint(
+                    x: p1.x + deterministicJitter(seed, index: i * 4 + 2, amplitude: amplitude * endJitterScale),
+                    y: p1.y + deterministicJitter(seed, index: i * 4 + 3, amplitude: amplitude * endJitterScale)
+                )
+                cg.addQuadCurve(to: endPt, control: mid)
+            }
+            cg.strokePath()
+        }
+    }
+
+    private func strokeStyledPath(
+        _ path: NSBezierPath,
+        color: NSColor,
+        lineWidth: CGFloat,
+        style: SketchStyle,
+        seedKey: String,
+        rect: CGRect,
+        shapeKind: ShapeKind,
+        cg: CGContext
+    ) {
+        if style == .clean {
+            color.setStroke()
+            path.lineWidth = lineWidth
+            path.stroke()
+            return
+        }
+
+        let amp: CGFloat = (style == .rough) ? 3.2 : 1.6
+        cg.saveGState()
+        cg.setStrokeColor(color.cgColor)
+        cg.setLineWidth(lineWidth)
+        cg.setLineCap(.round)
+        cg.setLineJoin(.round)
+
+        let outline: [CGPoint]
+        switch shapeKind {
+        case .rectangle, .roundedRect:
+            outline = [
+                CGPoint(x: rect.minX, y: rect.minY),
+                CGPoint(x: rect.maxX, y: rect.minY),
+                CGPoint(x: rect.maxX, y: rect.maxY),
+                CGPoint(x: rect.minX, y: rect.maxY),
+                CGPoint(x: rect.minX, y: rect.minY)
+            ]
+        case .diamond:
+            outline = [
+                CGPoint(x: rect.midX, y: rect.minY),
+                CGPoint(x: rect.maxX, y: rect.midY),
+                CGPoint(x: rect.midX, y: rect.maxY),
+                CGPoint(x: rect.minX, y: rect.midY),
+                CGPoint(x: rect.midX, y: rect.minY)
+            ]
+        case .ellipse, .pill:
+            let steps = 20
+            var ring: [CGPoint] = []
+            ring.reserveCapacity(steps + 1)
+            let rx = rect.width / 2.0
+            let ry = rect.height / 2.0
+            for i in 0...steps {
+                let a = CGFloat(i) / CGFloat(steps) * .pi * 2.0
+                ring.append(CGPoint(x: rect.midX + cos(a) * rx, y: rect.midY + sin(a) * ry))
+            }
+            outline = ring
+        }
+        drawSketchyPolyline(outline, seedKey: seedKey, amplitude: amp, passes: 2, cg: cg)
+        cg.restoreGState()
     }
 
     private func shapePath(kind: ShapeKind, rect: CGRect) -> NSBezierPath {
