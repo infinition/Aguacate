@@ -1478,6 +1478,7 @@ public final class InfiniteCanvasView: NSView {
 
     public override func rightMouseDown(with event: NSEvent) {
         cancelPendingTapGesture()
+        controller.dismissTransientPopovers()
         if modalTransform != nil {
             cancelModalTransform()
             return
@@ -1559,6 +1560,7 @@ public final class InfiniteCanvasView: NSView {
         if controller.isQuickEditorOpen {
             controller.closeQuickEditor()
         }
+        controller.dismissTransientPopovers()
         if inlineEditorContainer != nil {
             commitInlineEditor()
         }
@@ -3311,13 +3313,22 @@ public final class InfiniteCanvasView: NSView {
         cg.clear(rect)
         let alpha = CGFloat(project.backgroundOpacity)
         if project.backgroundMode == .transparent || alpha <= 0.005 {
-            // Keep 1/255 alpha so macOS WindowServer still delivers clicks and drops on transparent boards
-            NSColor.black.withAlphaComponent(0.01).setFill()
-            NSBezierPath(rect: rect).fill()
+            if controller.isFullScreenSpace {
+                // Full-screen Spaces always sit on a solid backdrop; drawing opaque black avoids
+                // WindowServer alpha hit-test masking dead zones with zero visual difference.
+                NSColor.black.setFill()
+                NSBezierPath(rect: rect).fill()
+            } else if !controller.isClickThrough {
+                // Keep alpha strictly above macOS WindowServer's 0.05 hit-test threshold
+                // so clicks and drags on transparent boards are never swallowed or dropped.
+                NSColor.black.withAlphaComponent(0.055).setFill()
+                NSBezierPath(rect: rect).fill()
+            }
             return
         }
 
-        let bgColor = AxolotlPalette.nsColor(fromHex: project.backgroundColorHex, alpha: alpha)
+        let effectiveAlpha: CGFloat = controller.isFullScreenSpace ? 1.0 : (controller.isClickThrough ? alpha : max(alpha, 0.055))
+        let bgColor = AxolotlPalette.nsColor(fromHex: project.backgroundColorHex, alpha: effectiveAlpha)
         bgColor.setFill()
         NSBezierPath(rect: rect).fill()
 

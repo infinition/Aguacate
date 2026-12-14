@@ -106,6 +106,10 @@ public struct TopLeftProjectHUD: View {
         .padding(.vertical, 3)
         .background(.ultraThinMaterial, in: Capsule())
         .overlay(Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.8))
+        .onChange(of: controller.dismissPopoversToken) { _, _ in
+            showProjectSheet = false
+            showAppearanceSheet = false
+        }
     }
 
     private var projectPickerPopover: some View {
@@ -638,6 +642,10 @@ public struct TopRightModeHUD: View {
             .padding(.vertical, 3)
             .background(.ultraThinMaterial, in: Capsule())
             .overlay(Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.8))
+        }
+        .onChange(of: controller.dismissPopoversToken) { _, _ in
+            showMCPPopover = false
+            showPluginsPopover = false
         }
     }
 
@@ -1344,6 +1352,13 @@ public struct SelectionInspectorHUD: View {
             .overlay(Capsule().strokeBorder(Color.white.opacity(0.16), lineWidth: 0.85))
             .shadow(color: Color.black.opacity(0.24), radius: 10, y: 3)
             .transition(.opacity.combined(with: .move(edge: .bottom)))
+            .onChange(of: controller.dismissPopoversToken) { _, _ in
+                showFillPopover = false
+                showStrokePopover = false
+                showTextColorPopover = false
+                showQuickColorPopover = false
+                showStrokeFillPopover = false
+            }
         }
     }
 
@@ -3146,6 +3161,12 @@ public struct BottomToolDockHUD: View {
         .background(.ultraThinMaterial, in: Capsule())
         .overlay(Capsule().strokeBorder(Color.white.opacity(0.15), lineWidth: 0.85))
         .shadow(color: Color.black.opacity(0.28), radius: 12, y: 4)
+        .onChange(of: controller.dismissPopoversToken) { _, _ in
+            showPalettePopover = false
+            showShapePicker = false
+            showArrowPicker = false
+            showPenPicker = false
+        }
     }
 
     private func toolButton(_ tool: CanvasTool, icon: String, tip: String) -> some View {

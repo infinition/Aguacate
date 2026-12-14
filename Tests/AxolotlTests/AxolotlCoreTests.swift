@@ -405,4 +405,63 @@ final class AxolotlCoreTests: XCTestCase {
         XCTAssertEqual(rectRes.kind, .rectangle)
         XCTAssertTrue(rectRes.isClosed)
     }
+
+    @MainActor
+    func testWindowHUDHitTestingNeverBlocksCanvas() throws {
+        _ = NSApplication.shared
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("AxolotlHitTest-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let store = ProjectStore(rootDirectory: tempDir)
+        let bc = BoardController(store: store)
+        let wc = AxolotlWindowController(boardController: bc)
+        guard let win = wc.window, let content = win.contentView else {
+            XCTFail("Missing window/contentView")
+            return
+        }
+        win.setFrame(NSRect(x: 0, y: 0, width: 1440, height: 900), display: true)
+        content.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+
+        // Open and close QuickEditor, Layers, Backpack, CommandPalette
+        let item = bc.addItem(BoardItem(kind: .shape, x: 400, y: 200, width: 200, height: 100, title: "Test"))
+        bc.openQuickEditor(itemID: item.id)
+        bc.isLayersPanelOpen = true
+        bc.isBackpackOpen = true
+        bc.isCommandPaletteOpen = true
+        bc.onHUDVisibilityChanged?()
+        content.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+
+        // Now close all panels immediately (just like clicking canvas or Done) with ZERO animation wait
+        bc.closeQuickEditor()
+        bc.isLayersPanelOpen = false
+        bc.isBackpackOpen = false
+        bc.isCommandPaletteOpen = false
+        bc.clearSelection()
+        bc.onHUDVisibilityChanged?()
+        content.layoutSubtreeIfNeeded()
+
+        // Verify no closed modal/drawer HUD remains visible or hit-testable
+        for sub in content.subviews where sub !== wc.canvasView {
+            let name = String(describing: type(of: sub))
+            if name.contains("QuickEditor") || name.contains("LayersPanel") || name.contains("BackpackPanel") || name.contains("CommandPalette") || name.contains("SelectionInspector") {
+                XCTAssertTrue(sub.isHidden, "\(name) should be synchronously hidden on close")
+            }
+        }
+
+        // Test grid across the entire middle & upper-middle canvas (excluding compact top/bottom pill strips)
+        var blockedPoints: [(Int, Int, String)] = []
+        for y in stride(from: 90, through: 780, by: 40) {
+            for x in stride(from: 40, through: 1400, by: 40) {
+                let pt = NSPoint(x: x, y: y)
+                let hit = content.hitTest(pt)
+                if hit !== wc.canvasView {
+                    blockedPoints.append((x, y, String(describing: hit.map { type(of: $0) })))
+                }
+            }
+        }
+        XCTAssertTrue(blockedPoints.isEmpty, "Found \(blockedPoints.count) canvas points blocked by non-canvas views: \(blockedPoints.prefix(5))")
+    }
 }

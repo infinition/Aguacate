@@ -41,6 +41,7 @@ public final class BoardController: ObservableObject {
     @Published public var isCommandPaletteOpen: Bool = false
     @Published public var editingTargetItemID: String?
     @Published public var editingTargetConnectionID: String?
+    @Published public var dismissPopoversToken: Int = 0
     @Published public var isClickThrough: Bool = false
     @Published public var isNavigatingCanvas: Bool = false
     @Published public private(set) var plugins: [LoadedAxolotlPlugin] = []
@@ -58,6 +59,7 @@ public final class BoardController: ObservableObject {
     public var onCanvasNeedsRedraw: (() -> Void)?
     public var onWindowStyleChanged: (() -> Void)?
     public var onHUDVisibilityChanged: (() -> Void)?
+    public var onCanvasClicked: (() -> Void)?
     public var onToggleFullScreenRequested: (() -> Void)?
     public var onRequestFitAll: (() -> Void)?
     public var onRequestFitSelection: (() -> Void)?
@@ -809,6 +811,11 @@ public final class BoardController: ObservableObject {
         editingTargetItemID = nil
         editingTargetConnectionID = nil
         onHUDVisibilityChanged?()
+    }
+
+    public func dismissTransientPopovers() {
+        dismissPopoversToken &+= 1
+        onCanvasClicked?()
     }
 
     public func updateConnection(id: String, recordUndo: Bool = false, _ mutate: (inout BoardConnection) -> Void) {

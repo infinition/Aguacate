@@ -2,41 +2,83 @@ import AppKit
 import Combine
 import SwiftUI
 
+/// NSHostingView subclass that strictly refuses hit-testing whenever hidden, faded out,
+/// or logically closed, preventing invisible SwiftUI frames from intercepting canvas clicks.
+private final class HUDHostingView<Content: View>: NSHostingView<Content> {
+    var isHitTestingEnabled: Bool = true
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard isHitTestingEnabled, !isHidden, alphaValue > 0.05 else {
+            return nil
+        }
+        guard frame.width > 1, frame.height > 1 else {
+            return nil
+        }
+        return super.hitTest(point)
+    }
+}
+
+/// Container view that routes hits only to actively visible, hit-test-enabled HUD pills/panels
+/// and guarantees every other pixel on the window reaches `canvasView`.
+private final class CanvasContainerView: NSView {
+    weak var canvasView: InfiniteCanvasView?
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let localPt = convert(point, from: superview)
+        guard bounds.contains(localPt) else { return nil }
+
+        // Walk HUD overlays top-to-bottom; skip canvasView here and fall back to it last.
+        for subview in subviews.reversed() where subview !== canvasView {
+            guard !subview.isHidden, subview.alphaValue > 0.05, subview.frame.width > 1, subview.frame.height > 1 else {
+                continue
+            }
+            if subview.frame.contains(localPt), let hit = subview.hitTest(localPt) {
+                return hit
+            }
+        }
+        if let canvas = canvasView {
+            return canvas.hitTest(localPt) ?? canvas
+        }
+        return super.hitTest(point)
+    }
+}
+
 /// Custom transparent-capable window supporting both native macOS Full-Screen Spaces
 /// and borderless always-on-top PureRef floating mode.
-/// Mounts each floating HUD pill in its own compact NSHostingView so 100% of both the
+/// Mounts each floating HUD pill in its own compact HUDHostingView so 100% of both the
 /// canvas and the HUD buttons receive native clicks with zero hitTest interference.
 @MainActor
 public final class AxolotlWindowController: NSWindowController, NSWindowDelegate {
     public let boardController: BoardController
     public let canvasView: InfiniteCanvasView
 
-    private let topLeftHUD: NSHostingView<TopLeftProjectHUD>
-    private let topRightHUD: NSHostingView<TopRightModeHUD>
-    private let bottomDockHUD: NSHostingView<BottomToolDockHUD>
-    private let selectionInspectorHUD: NSHostingView<SelectionInspectorHUD>
-    private let bottomZoomHUD: NSHostingView<BottomZoomHUD>
-    private let layersPanelHUD: NSHostingView<LayersPanelHUD>
-    private let backpackPanelHUD: NSHostingView<BackpackPanelHUD>
-    private let commandPaletteHUD: NSHostingView<CommandPaletteHUD>
-    private let quickEditorHUD: NSHostingView<QuickEditorHUD>
-    private var selectionCancellable: AnyCancellable?
+    private let topLeftHUD: HUDHostingView<TopLeftProjectHUD>
+    private let topRightHUD: HUDHostingView<TopRightModeHUD>
+    private let bottomDockHUD: HUDHostingView<BottomToolDockHUD>
+    private let selectionInspectorHUD: HUDHostingView<SelectionInspectorHUD>
+    private let bottomZoomHUD: HUDHostingView<BottomZoomHUD>
+    private let layersPanelHUD: HUDHostingView<LayersPanelHUD>
+    private let backpackPanelHUD: HUDHostingView<BackpackPanelHUD>
+    private let commandPaletteHUD: HUDHostingView<CommandPaletteHUD>
+    private let quickEditorHUD: HUDHostingView<QuickEditorHUD>
+    private var cancellables: Set<AnyCancellable> = []
+    private var ghostSweepWorkItem: DispatchWorkItem?
 
     public init(boardController: BoardController) {
         self.boardController = boardController
         self.canvasView = InfiniteCanvasView(controller: boardController)
 
-        self.topLeftHUD = NSHostingView(rootView: TopLeftProjectHUD(controller: boardController))
-        self.topRightHUD = NSHostingView(rootView: TopRightModeHUD(controller: boardController))
-        self.bottomDockHUD = NSHostingView(rootView: BottomToolDockHUD(controller: boardController))
-        self.selectionInspectorHUD = NSHostingView(rootView: SelectionInspectorHUD(controller: boardController))
-        self.layersPanelHUD = NSHostingView(rootView: LayersPanelHUD(controller: boardController))
-        self.backpackPanelHUD = NSHostingView(rootView: BackpackPanelHUD(controller: boardController))
-        self.commandPaletteHUD = NSHostingView(rootView: CommandPaletteHUD(controller: boardController))
-        self.quickEditorHUD = NSHostingView(rootView: QuickEditorHUD(controller: boardController))
+        self.topLeftHUD = HUDHostingView(rootView: TopLeftProjectHUD(controller: boardController))
+        self.topRightHUD = HUDHostingView(rootView: TopRightModeHUD(controller: boardController))
+        self.bottomDockHUD = HUDHostingView(rootView: BottomToolDockHUD(controller: boardController))
+        self.selectionInspectorHUD = HUDHostingView(rootView: SelectionInspectorHUD(controller: boardController))
+        self.layersPanelHUD = HUDHostingView(rootView: LayersPanelHUD(controller: boardController))
+        self.backpackPanelHUD = HUDHostingView(rootView: BackpackPanelHUD(controller: boardController))
+        self.commandPaletteHUD = HUDHostingView(rootView: CommandPaletteHUD(controller: boardController))
+        self.quickEditorHUD = HUDHostingView(rootView: QuickEditorHUD(controller: boardController))
 
         let canvas = self.canvasView
-        self.bottomZoomHUD = NSHostingView(
+        self.bottomZoomHUD = HUDHostingView(
             rootView: BottomZoomHUD(
                 controller: boardController,
                 onZoomIn: { [weak canvas] in canvas?.zoomBy(factor: 1.2) },
@@ -65,7 +107,7 @@ public final class AxolotlWindowController: NSWindowController, NSWindowDelegate
         win.titlebarAppearsTransparent = true
         win.titlebarSeparatorStyle = .none
         win.isOpaque = false
-        win.backgroundColor = .clear
+        win.backgroundColor = NSColor(calibratedWhite: 0, alpha: 0.004)
         win.collectionBehavior = [.fullScreenPrimary, .managed]
         win.isReleasedWhenClosed = false
         win.minSize = NSSize(width: 560, height: 400)
@@ -73,9 +115,10 @@ public final class AxolotlWindowController: NSWindowController, NSWindowDelegate
         super.init(window: win)
         win.delegate = self
 
-        let container = NSView(frame: win.contentLayoutRect)
+        let container = CanvasContainerView(frame: win.contentLayoutRect)
         container.autoresizingMask = [.width, .height]
         container.wantsLayer = true
+        container.canvasView = canvasView
 
         canvasView.translatesAutoresizingMaskIntoConstraints = false
         container.addSubview(canvasView)
@@ -103,10 +146,15 @@ public final class AxolotlWindowController: NSWindowController, NSWindowDelegate
         quickEditorHUD.sizingOptions = [.intrinsicContentSize]
 
         layersPanelHUD.isHidden = true
+        layersPanelHUD.isHitTestingEnabled = false
         backpackPanelHUD.isHidden = true
+        backpackPanelHUD.isHitTestingEnabled = false
         commandPaletteHUD.isHidden = true
+        commandPaletteHUD.isHitTestingEnabled = false
         selectionInspectorHUD.isHidden = true
+        selectionInspectorHUD.isHitTestingEnabled = false
         quickEditorHUD.isHidden = true
+        quickEditorHUD.isHitTestingEnabled = false
 
         win.contentView = container
 
@@ -146,7 +194,7 @@ public final class AxolotlWindowController: NSWindowController, NSWindowDelegate
             bottomZoomHUD.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -14)
         ])
 
-        selectionCancellable = Publishers.CombineLatest4(
+        Publishers.CombineLatest4(
             boardController.$selectedItemIDs,
             boardController.$selectedConnectionIDs,
             boardController.$selectedStrokeIDs,
@@ -156,12 +204,38 @@ public final class AxolotlWindowController: NSWindowController, NSWindowDelegate
         .sink { [weak self] _, _, _, _ in
             self?.applyHUDVisibility()
         }
+        .store(in: &cancellables)
+
+        Publishers.CombineLatest4(
+            boardController.$editingTargetItemID,
+            boardController.$editingTargetConnectionID,
+            boardController.$isLayersPanelOpen,
+            boardController.$isBackpackOpen
+        )
+        .receive(on: RunLoop.main)
+        .sink { [weak self] _, _, _, _ in
+            self?.applyHUDVisibility()
+        }
+        .store(in: &cancellables)
+
+        Publishers.CombineLatest(
+            boardController.$isCommandPaletteOpen,
+            boardController.$isReadingMode
+        )
+        .receive(on: RunLoop.main)
+        .sink { [weak self] _, _ in
+            self?.applyHUDVisibility()
+        }
+        .store(in: &cancellables)
 
         boardController.onWindowStyleChanged = { [weak self] in
             self?.applyWindowAppearance()
         }
         boardController.onHUDVisibilityChanged = { [weak self] in
             self?.applyHUDVisibility()
+        }
+        boardController.onCanvasClicked = { [weak self] in
+            self?.sweepGhostChildWindows()
         }
         boardController.onToggleFullScreenRequested = { [weak self] in
             self?.window?.toggleFullScreen(nil)
@@ -183,19 +257,60 @@ public final class AxolotlWindowController: NSWindowController, NSWindowDelegate
         window?.makeFirstResponder(canvasView)
     }
 
+    /// Removes any invisible or lingering SwiftUI `_NSPopoverWindow` child windows that macOS
+    /// can occasionally leave behind after dismissing popovers over transparent/full-screen windows.
+    public func sweepGhostChildWindows(scheduleFollowUp: Bool = true) {
+        guard let win = window else { return }
+        if let children = win.childWindows {
+            for child in children {
+                if !child.isVisible || child.alphaValue < 0.05 {
+                    win.removeChildWindow(child)
+                    child.orderOut(nil)
+                }
+            }
+        }
+        if !win.isOpaque {
+            win.invalidateShadow()
+        }
+        if scheduleFollowUp {
+            ghostSweepWorkItem?.cancel()
+            let work = DispatchWorkItem { [weak self] in
+                Task { @MainActor in
+                    self?.sweepGhostChildWindows(scheduleFollowUp: false)
+                }
+            }
+            ghostSweepWorkItem = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: work)
+        }
+    }
+
     public func applyWindowAppearance() {
         guard let win = window else { return }
         let pinMode = boardController.preferences.windowPinMode
         let isPureRef = (pinMode == .alwaysOnTop) || boardController.preferences.isFloatingPureRefMode
-        let isTransparent = boardController.project.backgroundOpacity < 0.99 || boardController.project.backgroundMode == .transparent
+        let wantsTransparent = boardController.project.backgroundOpacity < 0.99 || boardController.project.backgroundMode == .transparent
 
-        win.isOpaque = !isTransparent
-        win.backgroundColor = isTransparent
-            ? .clear
-            : AxolotlPalette.nsColor(fromHex: boardController.project.backgroundColorHex)
-        win.hasShadow = !isTransparent || !isPureRef
+        // In native Full-Screen Spaces there is nothing behind the window anyway, so keep the
+        // window fully opaque to prevent WindowServer alpha hit-test masking dead zones.
+        let useTransparentWindow = wantsTransparent && !boardController.isFullScreenSpace
+
+        win.isOpaque = !useTransparentWindow
+        if useTransparentWindow {
+            // Avoid exact `.clear` when interactive so AppKit/SkyLight does not punch per-pixel
+            // click-through holes across transparent canvas areas and dismissed popovers.
+            win.backgroundColor = boardController.isClickThrough
+                ? .clear
+                : NSColor(calibratedWhite: 0, alpha: 0.004)
+        } else {
+            let solidColor = (boardController.project.backgroundMode == .transparent)
+                ? NSColor.black
+                : AxolotlPalette.nsColor(fromHex: boardController.project.backgroundColorHex)
+            win.backgroundColor = solidColor
+        }
+
+        win.hasShadow = !useTransparentWindow || !isPureRef
         win.alphaValue = CGFloat(boardController.preferences.masterWindowOpacity)
-        win.isMovable = !boardController.preferences.isWindowLocked
+        win.isMovable = !boardController.preferences.isWindowLocked && !boardController.isFullScreenSpace
         win.ignoresMouseEvents = boardController.isClickThrough
 
         switch pinMode {
@@ -206,54 +321,66 @@ public final class AxolotlWindowController: NSWindowController, NSWindowDelegate
         case .normal:
             win.level = isPureRef ? .floating : .normal
         }
+
+        win.invalidateShadow()
+        canvasView.needsDisplay = true
     }
 
     public func applyHUDVisibility() {
         let reading = boardController.isReadingMode
         let navFading = boardController.isNavigatingCanvas
-        let showInspector = !reading && boardController.shouldShowContextualBar && !boardController.isQuickEditorOpen
+        let showLayers = !reading && boardController.isLayersPanelOpen
         let showQuickEditor = !reading && boardController.isQuickEditorOpen
+        let showBackpack = !reading && boardController.isBackpackOpen && !showQuickEditor
+        let showPalette = !reading && boardController.isCommandPaletteOpen
+        let showInspector = !reading && boardController.shouldShowContextualBar && !showQuickEditor
         let targetAlpha: CGFloat = reading ? 0.0 : (navFading ? 0.14 : 1.0)
-        let primaryHUDs: [NSView] = [topLeftHUD, topRightHUD, bottomDockHUD, bottomZoomHUD]
 
-        if !reading {
-            for v in primaryHUDs { v.isHidden = false }
-            layersPanelHUD.isHidden = !boardController.isLayersPanelOpen
-            backpackPanelHUD.isHidden = !boardController.isBackpackOpen || showQuickEditor
-            commandPaletteHUD.isHidden = !boardController.isCommandPaletteOpen
-            if showInspector { selectionInspectorHUD.isHidden = false }
-            if showQuickEditor { quickEditorHUD.isHidden = false }
+        // Synchronously disable hit-testing and hide closed modal/drawer panels immediately
+        // so no invisible or fading NSHostingView frame can ever block clicks on the canvas.
+        let primaryHUDs: [(NSView, (Bool) -> Void)] = [
+            (topLeftHUD, { [weak self] in self?.topLeftHUD.isHitTestingEnabled = $0 }),
+            (topRightHUD, { [weak self] in self?.topRightHUD.isHitTestingEnabled = $0 }),
+            (bottomDockHUD, { [weak self] in self?.bottomDockHUD.isHitTestingEnabled = $0 }),
+            (bottomZoomHUD, { [weak self] in self?.bottomZoomHUD.isHitTestingEnabled = $0 })
+        ]
+
+        for (v, setHit) in primaryHUDs {
+            setHit(!reading)
+            v.isHidden = reading
         }
 
-        NSAnimationContext.runAnimationGroup({ ctx in
-            ctx.duration = navFading ? 0.14 : 0.22
-            for v in primaryHUDs {
-                v.animator().alphaValue = targetAlpha
+        layersPanelHUD.isHitTestingEnabled = showLayers
+        layersPanelHUD.isHidden = !showLayers
+        layersPanelHUD.alphaValue = showLayers ? targetAlpha : 0.0
+
+        backpackPanelHUD.isHitTestingEnabled = showBackpack
+        backpackPanelHUD.isHidden = !showBackpack
+        backpackPanelHUD.alphaValue = showBackpack ? targetAlpha : 0.0
+
+        commandPaletteHUD.isHitTestingEnabled = showPalette
+        commandPaletteHUD.isHidden = !showPalette
+        commandPaletteHUD.alphaValue = showPalette ? 1.0 : 0.0
+
+        quickEditorHUD.isHitTestingEnabled = showQuickEditor
+        quickEditorHUD.isHidden = !showQuickEditor
+        quickEditorHUD.alphaValue = showQuickEditor ? 1.0 : 0.0
+
+        selectionInspectorHUD.isHitTestingEnabled = showInspector
+        selectionInspectorHUD.isHidden = !showInspector
+        selectionInspectorHUD.alphaValue = showInspector ? targetAlpha : 0.0
+
+        if !reading {
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = navFading ? 0.14 : 0.20
+                topLeftHUD.animator().alphaValue = targetAlpha
+                topRightHUD.animator().alphaValue = targetAlpha
+                bottomDockHUD.animator().alphaValue = targetAlpha
+                bottomZoomHUD.animator().alphaValue = targetAlpha
             }
-            layersPanelHUD.animator().alphaValue = (reading || !boardController.isLayersPanelOpen) ? 0.0 : targetAlpha
-            backpackPanelHUD.animator().alphaValue = (reading || !boardController.isBackpackOpen || showQuickEditor) ? 0.0 : targetAlpha
-            commandPaletteHUD.animator().alphaValue = (reading || !boardController.isCommandPaletteOpen) ? 0.0 : 1.0
-            selectionInspectorHUD.animator().alphaValue = showInspector ? targetAlpha : 0.0
-            quickEditorHUD.animator().alphaValue = showQuickEditor ? 1.0 : 0.0
-        }, completionHandler: { [weak self] in
-            Task { @MainActor in
-                guard let self else { return }
-                if self.boardController.isReadingMode {
-                    for v in primaryHUDs { v.isHidden = true }
-                    self.layersPanelHUD.isHidden = true
-                    self.backpackPanelHUD.isHidden = true
-                    self.commandPaletteHUD.isHidden = true
-                    self.selectionInspectorHUD.isHidden = true
-                    self.quickEditorHUD.isHidden = true
-                } else {
-                    self.layersPanelHUD.isHidden = !self.boardController.isLayersPanelOpen
-                    self.backpackPanelHUD.isHidden = !self.boardController.isBackpackOpen || self.boardController.isQuickEditorOpen
-                    self.commandPaletteHUD.isHidden = !self.boardController.isCommandPaletteOpen
-                    self.selectionInspectorHUD.isHidden = !self.boardController.shouldShowContextualBar || self.boardController.isQuickEditorOpen
-                    self.quickEditorHUD.isHidden = !self.boardController.isQuickEditorOpen
-                }
-            }
-        })
+        }
+
+        sweepGhostChildWindows()
     }
 
     public func window(
@@ -268,6 +395,8 @@ public final class AxolotlWindowController: NSWindowController, NSWindowDelegate
         window?.standardWindowButton(.closeButton)?.isHidden = true
         window?.standardWindowButton(.miniaturizeButton)?.isHidden = true
         window?.standardWindowButton(.zoomButton)?.isHidden = true
+        applyWindowAppearance()
+        sweepGhostChildWindows()
         window?.contentView?.needsLayout = true
         window?.contentView?.layoutSubtreeIfNeeded()
         canvasView.updateTrackingAreas()
@@ -280,6 +409,7 @@ public final class AxolotlWindowController: NSWindowController, NSWindowDelegate
         window?.standardWindowButton(.miniaturizeButton)?.isHidden = false
         window?.standardWindowButton(.zoomButton)?.isHidden = false
         applyWindowAppearance()
+        sweepGhostChildWindows()
         window?.contentView?.needsLayout = true
         window?.contentView?.layoutSubtreeIfNeeded()
         canvasView.updateTrackingAreas()
@@ -288,6 +418,7 @@ public final class AxolotlWindowController: NSWindowController, NSWindowDelegate
 
     public func windowDidResize(_ notification: Notification) {
         canvasView.updateTrackingAreas()
+        sweepGhostChildWindows()
     }
 
     public func windowDidResignKey(_ notification: Notification) {
