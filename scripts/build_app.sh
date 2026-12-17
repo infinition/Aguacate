@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 APP_NAME="Aguacate"
 BUNDLE_ID="com.infinition.Aguacate"
-VERSION="${VERSION:-1.1.3}"
+VERSION="${VERSION:-1.1.4}"
 DIST_DIR="$ROOT_DIR/dist"
 DIST_APP="$DIST_DIR/${APP_NAME}.app"
 INSTALL_APP="/Applications/${APP_NAME}.app"

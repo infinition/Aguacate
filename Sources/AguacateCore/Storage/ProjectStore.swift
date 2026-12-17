@@ -24,23 +24,42 @@ public final class ProjectStore: @unchecked Sendable {
 
     public static func iCloudDriveDirectory() -> URL {
         let home = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
-        return home
-            .appendingPathComponent("Library/Mobile Documents/com~apple~CloudDocs", isDirectory: true)
-            .appendingPathComponent("Aguacate", isDirectory: true)
+        let cloudDocs = home.appendingPathComponent("Library/Mobile Documents/com~apple~CloudDocs", isDirectory: true)
+        let current = cloudDocs.appendingPathComponent("Aguacate", isDirectory: true)
+        let previous = cloudDocs.appendingPathComponent("Axolotl", isDirectory: true)
+        if !FileManager.default.fileExists(atPath: current.path),
+           FileManager.default.fileExists(atPath: previous.path) {
+            try? FileManager.default.moveItem(at: previous, to: current)
+        }
+        return current
     }
 
     public static func configuredRootDirectory() -> URL {
         let defaults = UserDefaults.standard
         if let saved = defaults.string(forKey: customStorageDefaultsKey), !saved.isEmpty {
-            return URL(fileURLWithPath: saved, isDirectory: true)
+            let normalized = normalizedStoragePath(saved)
+            if normalized != saved {
+                defaults.set(normalized, forKey: customStorageDefaultsKey)
+            }
+            return URL(fileURLWithPath: normalized, isDirectory: true)
         }
         let previousDefaults = UserDefaults(suiteName: "com.infinition.Axolotl")
         if let saved = previousDefaults?.string(forKey: "com.infinition.Axolotl.customStoragePath"), !saved.isEmpty {
-            defaults.set(saved, forKey: customStorageDefaultsKey)
+            let normalized = normalizedStoragePath(saved)
+            defaults.set(normalized, forKey: customStorageDefaultsKey)
             previousDefaults?.removeObject(forKey: "com.infinition.Axolotl.customStoragePath")
-            return URL(fileURLWithPath: saved, isDirectory: true)
+            return URL(fileURLWithPath: normalized, isDirectory: true)
         }
         return defaultRootDirectory()
+    }
+
+    private static func normalizedStoragePath(_ path: String) -> String {
+        let savedURL = URL(fileURLWithPath: path, isDirectory: true).standardizedFileURL
+        let previousCloudURL = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
+            .appendingPathComponent("Library/Mobile Documents/com~apple~CloudDocs/Axolotl", isDirectory: true)
+            .standardizedFileURL
+        guard savedURL == previousCloudURL else { return path }
+        return iCloudDriveDirectory().path
     }
 
     public static func setConfiguredRootDirectory(_ url: URL?) {
