@@ -2,18 +2,18 @@
 import PackageDescription
 
 let package = Package(
-    name: "Axolotl",
+    name: "Aguacate",
     platforms: [
         .macOS(.v14)
     ],
     products: [
-        .library(name: "AxolotlCore", targets: ["AxolotlCore"]),
-        .executable(name: "Axolotl", targets: ["Axolotl"])
+        .library(name: "AguacateCore", targets: ["AguacateCore"]),
+        .executable(name: "Aguacate", targets: ["Aguacate"])
     ],
     targets: [
         .target(
-            name: "AxolotlCore",
-            path: "Sources/AxolotlCore",
+            name: "AguacateCore",
+            path: "Sources/AguacateCore",
             linkerSettings: [
                 .linkedFramework("AppKit"),
                 .linkedFramework("SwiftUI"),
@@ -25,14 +25,14 @@ let package = Package(
             ]
         ),
         .executableTarget(
-            name: "Axolotl",
-            dependencies: ["AxolotlCore"],
-            path: "Sources/AxolotlApp"
+            name: "Aguacate",
+            dependencies: ["AguacateCore"],
+            path: "Sources/AguacateApp"
         ),
         .testTarget(
-            name: "AxolotlTests",
-            dependencies: ["AxolotlCore"],
-            path: "Tests/AxolotlTests"
+            name: "AguacateTests",
+            dependencies: ["AguacateCore"],
+            path: "Tests/AguacateTests"
         )
     ]
 )

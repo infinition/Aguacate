@@ -39,7 +39,7 @@ public struct TopLeftProjectHUD: View {
             } label: {
                 HStack(spacing: 6) {
                     Circle()
-                        .fill(Color(nsColor: AxolotlPalette.nsColor(fromHex: "#F48FB1")))
+                        .fill(Color(nsColor: AguacatePalette.nsColor(fromHex: "#F48FB1")))
                         .frame(width: 8, height: 8)
                     Text(controller.project.name)
                         .font(.system(size: 12, weight: .semibold))
@@ -375,7 +375,7 @@ public struct TopLeftProjectHUD: View {
                             controller.updateProjectAppearance { $0.backgroundColorHex = hex }
                         } label: {
                             Circle()
-                                .fill(Color(nsColor: AxolotlPalette.nsColor(fromHex: hex)))
+                                .fill(Color(nsColor: AguacatePalette.nsColor(fromHex: hex)))
                                 .frame(width: 20, height: 20)
                                 .overlay(
                                     Circle().strokeBorder(
@@ -877,7 +877,7 @@ public struct LayersPanelHUD: View {
                 HStack(spacing: 6) {
                     Image(systemName: entry.iconName)
                         .font(.system(size: 10.5))
-                        .foregroundStyle(Color(nsColor: AxolotlPalette.nsColor(fromHex: entry.accentHex)))
+                        .foregroundStyle(Color(nsColor: AguacatePalette.nsColor(fromHex: entry.accentHex)))
                         .frame(width: 14)
 
                     VStack(alignment: .leading, spacing: 1) {
@@ -1129,7 +1129,7 @@ public struct BackpackPanelHUD: View {
         .padding(6)
         .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
         .onDrag {
-            makeBackpackItemProvider(assetID: asset.id, typeIdentifier: axolotlBackpackPasteboardType.rawValue)
+            makeBackpackItemProvider(assetID: asset.id, typeIdentifier: aguacateBackpackPasteboardType.rawValue)
         }
     }
 
@@ -1427,7 +1427,7 @@ public struct SelectionInspectorHUD: View {
             // Color swatch opening Modern Hue Picker
             Button { showQuickColorPopover.toggle() } label: {
                 Circle()
-                    .fill(Color(nsColor: AxolotlPalette.nsColor(fromHex: controller.activeColorHex)))
+                    .fill(Color(nsColor: AguacatePalette.nsColor(fromHex: controller.activeColorHex)))
                     .frame(width: 16, height: 16)
                     .overlay(Circle().strokeBorder(Color.white.opacity(0.75), lineWidth: 1.4))
                     .frame(width: 22, height: 22)
@@ -1527,7 +1527,7 @@ public struct SelectionInspectorHUD: View {
             Button { showQuickColorPopover.toggle() } label: {
                 HStack(spacing: 5) {
                     Circle()
-                        .fill(Color(nsColor: AxolotlPalette.nsColor(fromHex: controller.activeColorHex)))
+                        .fill(Color(nsColor: AguacatePalette.nsColor(fromHex: controller.activeColorHex)))
                         .frame(width: 15, height: 15)
                         .overlay(Circle().strokeBorder(Color.white.opacity(0.75), lineWidth: 1.3))
                     Text(l10n.t("tool.fill_bucket_short"))
@@ -1614,7 +1614,7 @@ public struct SelectionInspectorHUD: View {
         // Line color swatch + independent label text color swatch
         Button { showQuickColorPopover.toggle() } label: {
             Circle()
-                .fill(Color(nsColor: AxolotlPalette.nsColor(fromHex: curColor)))
+                .fill(Color(nsColor: AguacatePalette.nsColor(fromHex: curColor)))
                 .frame(width: 15, height: 15)
                 .overlay(Circle().strokeBorder(Color.white.opacity(0.7), lineWidth: 1.3))
                 .frame(width: 22, height: 22)
@@ -1642,7 +1642,7 @@ public struct SelectionInspectorHUD: View {
         Button { showTextColorPopover.toggle() } label: {
             Text("A")
                 .font(.system(size: 11, weight: .bold))
-                .foregroundStyle(Color(nsColor: AxolotlPalette.nsColor(fromHex: curLabelColor)))
+                .foregroundStyle(Color(nsColor: AguacatePalette.nsColor(fromHex: curLabelColor)))
                 .frame(width: 21, height: 21)
                 .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 5))
                 .contentShape(Rectangle())
@@ -1900,7 +1900,7 @@ public struct SelectionInspectorHUD: View {
                 Button { showTextColorPopover.toggle() } label: {
                     Text("A")
                         .font(.system(size: 11, weight: .bold))
-                        .foregroundStyle(Color(nsColor: AxolotlPalette.nsColor(fromHex: plainItem.textColorHex)))
+                        .foregroundStyle(Color(nsColor: AguacatePalette.nsColor(fromHex: plainItem.textColorHex)))
                         .frame(width: 21, height: 21)
                         .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 5))
                         .contentShape(Rectangle())
@@ -2000,7 +2000,7 @@ public struct SelectionInspectorHUD: View {
 
             Button { showStrokePopover.toggle() } label: {
                 Circle()
-                    .strokeBorder(Color(nsColor: AxolotlPalette.nsColor(fromHex: stroke.colorHex)), lineWidth: 2.3)
+                    .strokeBorder(Color(nsColor: AguacatePalette.nsColor(fromHex: stroke.colorHex)), lineWidth: 2.3)
                     .frame(width: 14, height: 14)
                     .frame(width: 21, height: 21)
                     .contentShape(Rectangle())
@@ -2023,7 +2023,7 @@ public struct SelectionInspectorHUD: View {
             Button { showTextColorPopover.toggle() } label: {
                 Text("A")
                     .font(.system(size: 11, weight: .bold))
-                    .foregroundStyle(Color(nsColor: AxolotlPalette.nsColor(fromHex: stroke.labelColorHex ?? "#F3F5F9")))
+                    .foregroundStyle(Color(nsColor: AguacatePalette.nsColor(fromHex: stroke.labelColorHex ?? "#F3F5F9")))
                     .frame(width: 21, height: 21)
                     .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 5))
                     .contentShape(Rectangle())
@@ -2047,7 +2047,7 @@ public struct SelectionInspectorHUD: View {
                 HStack(spacing: 4) {
                     Image(systemName: stroke.fillOpacity > 0.05 ? "drop.fill" : "drop")
                         .font(.system(size: 10.5))
-                        .foregroundStyle(stroke.fillOpacity > 0.05 ? Color(nsColor: AxolotlPalette.nsColor(fromHex: stroke.fillColorHex ?? stroke.colorHex)) : Color.primary)
+                        .foregroundStyle(stroke.fillOpacity > 0.05 ? Color(nsColor: AguacatePalette.nsColor(fromHex: stroke.fillColorHex ?? stroke.colorHex)) : Color.primary)
                     Text(l10n.t("inspector.fill"))
                         .font(.system(size: 10, weight: .medium))
                 }
@@ -2123,7 +2123,7 @@ public struct SelectionInspectorHUD: View {
             Button { showFillPopover.toggle() } label: {
                 HStack(spacing: 4) {
                     RoundedRectangle(cornerRadius: 4)
-                        .fill(Color(nsColor: AxolotlPalette.nsColor(fromHex: shapeItem.colorHex, alpha: CGFloat(max(shapeItem.fillOpacity, 0.15)))))
+                        .fill(Color(nsColor: AguacatePalette.nsColor(fromHex: shapeItem.colorHex, alpha: CGFloat(max(shapeItem.fillOpacity, 0.15)))))
                         .frame(width: 13, height: 13)
                         .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(Color.white.opacity(0.5), lineWidth: 0.9))
                     Text(l10n.t("inspector.fill"))
@@ -2141,7 +2141,7 @@ public struct SelectionInspectorHUD: View {
 
             Button { showStrokePopover.toggle() } label: {
                 Circle()
-                    .strokeBorder(Color(nsColor: AxolotlPalette.nsColor(fromHex: shapeItem.strokeColorHex)), lineWidth: 2.3)
+                    .strokeBorder(Color(nsColor: AguacatePalette.nsColor(fromHex: shapeItem.strokeColorHex)), lineWidth: 2.3)
                     .frame(width: 14, height: 14)
                     .frame(width: 21, height: 21)
                     .contentShape(Rectangle())
@@ -2164,7 +2164,7 @@ public struct SelectionInspectorHUD: View {
             Button { showTextColorPopover.toggle() } label: {
                 Text("A")
                     .font(.system(size: 11, weight: .bold))
-                    .foregroundStyle(Color(nsColor: AxolotlPalette.nsColor(fromHex: shapeItem.textColorHex)))
+                    .foregroundStyle(Color(nsColor: AguacatePalette.nsColor(fromHex: shapeItem.textColorHex)))
                     .frame(width: 21, height: 21)
                     .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 5))
                     .contentShape(Rectangle())
@@ -2477,7 +2477,7 @@ public struct QuickEditorHUD: View {
             // Header
             HStack(spacing: 6) {
                 Circle()
-                    .fill(Color(nsColor: AxolotlPalette.nsColor(fromHex: item.strokeColorHex)))
+                    .fill(Color(nsColor: AguacatePalette.nsColor(fromHex: item.strokeColorHex)))
                     .frame(width: 9, height: 9)
                 Text(item.title.isEmpty ? item.kind.rawValue.capitalized : item.title)
                     .font(.system(size: 12.5, weight: .semibold))
@@ -3243,7 +3243,7 @@ public struct QuickEditorHUD: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 6) {
                 Circle()
-                    .fill(Color(nsColor: AxolotlPalette.nsColor(fromHex: stroke.colorHex)))
+                    .fill(Color(nsColor: AguacatePalette.nsColor(fromHex: stroke.colorHex)))
                     .frame(width: 9, height: 9)
                 Text(l10n.t("qedit.stroke_title"))
                     .font(.system(size: 12.5, weight: .semibold))
@@ -3527,7 +3527,7 @@ public struct BottomToolDockHUD: View {
                 showPalettePopover.toggle()
             } label: {
                 Circle()
-                    .fill(Color(nsColor: AxolotlPalette.nsColor(fromHex: controller.activeColorHex)))
+                    .fill(Color(nsColor: AguacatePalette.nsColor(fromHex: controller.activeColorHex)))
                     .frame(width: 16, height: 16)
                     .overlay(Circle().strokeBorder(Color.white.opacity(0.75), lineWidth: 1.5))
                     .frame(width: 28, height: 26)
@@ -3602,7 +3602,7 @@ public struct BottomToolDockHUD: View {
             }
         }
         .background(
-            selected ? Color(nsColor: AxolotlPalette.nsColor(fromHex: "#F48FB1")).opacity(0.32) : Color.clear,
+            selected ? Color(nsColor: AguacatePalette.nsColor(fromHex: "#F48FB1")).opacity(0.32) : Color.clear,
             in: RoundedRectangle(cornerRadius: 7)
         )
         .contentShape(Rectangle())
@@ -3742,7 +3742,7 @@ public struct BottomToolDockHUD: View {
                     } label: {
                         VStack(spacing: 4) {
                             Circle()
-                                .fill(Color(nsColor: AxolotlPalette.nsColor(fromHex: controller.activeColorHex)))
+                                .fill(Color(nsColor: AguacatePalette.nsColor(fromHex: controller.activeColorHex)))
                                 .frame(width: min(16, max(4, w * 1.2)), height: min(16, max(4, w * 1.2)))
                             Text("\(Int(w))pt")
                                 .font(.system(size: 9).monospacedDigit())
@@ -3789,13 +3789,13 @@ public struct BottomToolDockHUD: View {
             )
 
             LazyVGrid(columns: Array(repeating: GridItem(.fixed(24), spacing: 7), count: 6), spacing: 7) {
-                ForEach(AxolotlPalette.swatches, id: \.self) { hex in
+                ForEach(AguacatePalette.swatches, id: \.self) { hex in
                     let selected = controller.activeColorHex.lowercased() == hex.lowercased()
                     Button {
                         controller.activeColorHex = hex
                     } label: {
                         Circle()
-                            .fill(Color(nsColor: AxolotlPalette.nsColor(fromHex: hex)))
+                            .fill(Color(nsColor: AguacatePalette.nsColor(fromHex: hex)))
                             .frame(width: 20, height: 20)
                             .overlay(
                                 Circle().strokeBorder(
@@ -3949,7 +3949,7 @@ public struct ModernHueColorPicker: View {
             // Live swatch + editable #HEX field
             HStack(spacing: 6) {
                 RoundedRectangle(cornerRadius: 5)
-                    .fill(Color(nsColor: AxolotlPalette.nsColor(fromHex: hex)))
+                    .fill(Color(nsColor: AguacatePalette.nsColor(fromHex: hex)))
                     .frame(width: 24, height: 22)
                     .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Color.white.opacity(0.25), lineWidth: 0.8))
                 TextField("#HEX", text: $hexDraft)
@@ -3967,7 +3967,7 @@ public struct ModernHueColorPicker: View {
     }
 
     private func syncFromHex(_ value: String) {
-        let ns = AxolotlPalette.nsColor(fromHex: value).usingColorSpace(.deviceRGB) ?? .systemPink
+        let ns = AguacatePalette.nsColor(fromHex: value).usingColorSpace(.deviceRGB) ?? .systemPink
         var h: CGFloat = 0
         var s: CGFloat = 0
         var b: CGFloat = 0
@@ -3981,7 +3981,7 @@ public struct ModernHueColorPicker: View {
 
     private func pushHSBToHex() {
         let ns = NSColor(calibratedHue: CGFloat(hue), saturation: CGFloat(saturation), brightness: CGFloat(brightness), alpha: 1.0)
-        let newHex = AxolotlPalette.hexString(from: ns)
+        let newHex = AguacatePalette.hexString(from: ns)
         hexDraft = newHex
         hex = newHex
     }

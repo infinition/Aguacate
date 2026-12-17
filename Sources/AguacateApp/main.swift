@@ -1,19 +1,19 @@
 import AppKit
 import SwiftUI
 import Foundation
-import AxolotlCore
+import AguacateCore
 
-// Headless MCP mode (`Axolotl --mcp`): speaks JSON-RPC 2.0 on stdio without touching AppKit GUI.
+// Headless MCP mode (`Aguacate --mcp`): speaks JSON-RPC 2.0 on stdio without touching AppKit GUI.
 if CommandLine.arguments.contains("--mcp") {
-    let server = AxolotlMCPServer()
+    let server = AguacateMCPServer()
     server.runStdioLoop()
     exit(0)
 }
 
 @MainActor
-final class AxolotlAppDelegate: NSObject, NSApplicationDelegate {
-    private var windowController: AxolotlWindowController?
-    private var menuBarController: AxolotlMenuBarController?
+final class AguacateAppDelegate: NSObject, NSApplicationDelegate {
+    private var windowController: AguacateWindowController?
+    private var menuBarController: AguacateMenuBarController?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         if let idx = CommandLine.arguments.firstIndex(of: "--render-screenshots"),
@@ -36,10 +36,10 @@ final class AxolotlAppDelegate: NSObject, NSApplicationDelegate {
         installMainMenu()
 
         let controller = BoardController.shared
-        let wc = AxolotlWindowController(boardController: controller)
+        let wc = AguacateWindowController(boardController: controller)
         self.windowController = wc
 
-        let mb = AxolotlMenuBarController(controller: controller)
+        let mb = AguacateMenuBarController(controller: controller)
         mb.install()
         self.menuBarController = mb
 
@@ -55,8 +55,8 @@ final class AxolotlAppDelegate: NSObject, NSApplicationDelegate {
         windowController?.showAndFocus()
     }
 
-    /// macOS Services receiver (Safari, Finder, Preview, Mail, Notes -> Services -> Send to Axolotl Backpack).
-    @objc func sendToAxolotlBackpack(
+    /// macOS Services receiver (Safari, Finder, Preview, Mail, Notes -> Services -> Send to Aguacate Backpack).
+    @objc func sendToAguacateBackpack(
         _ pboard: NSPasteboard,
         userData: String?,
         error: AutoreleasingUnsafeMutablePointer<NSString>
@@ -99,7 +99,7 @@ final class AxolotlAppDelegate: NSObject, NSApplicationDelegate {
         let mainMenu = NSMenu()
 
         let appItem = NSMenuItem()
-        let appMenu = NSMenu(title: "Axolotl")
+        let appMenu = NSMenu(title: "Aguacate")
         appMenu.addItem(withTitle: L10n.shared.t("app.quit"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         appItem.submenu = appMenu
         mainMenu.addItem(appItem)
@@ -192,7 +192,7 @@ final class AxolotlAppDelegate: NSObject, NSApplicationDelegate {
             rep.size = NSSize(width: width, height: height)
             container.cacheDisplay(in: container.bounds, to: rep)
             if let png = rep.representation(using: .png, properties: [:]) {
-                try? png.write(to: outDir.appendingPathComponent("axolotl_board.png"))
+                try? png.write(to: outDir.appendingPathComponent("aguacate_board.png"))
             }
         }
         win.orderOut(nil)
@@ -202,6 +202,6 @@ final class AxolotlAppDelegate: NSObject, NSApplicationDelegate {
 
 let app = NSApplication.shared
 app.setActivationPolicy(.regular)
-let delegate = AxolotlAppDelegate()
+let delegate = AguacateAppDelegate()
 app.delegate = delegate
 app.run()

@@ -1,10 +1,10 @@
 import Foundation
 
-/// Local file-backed storage for Axolotl projects (`board.json` + `assets/` per project).
+/// Local file-backed storage for Aguacate projects (`board.json` + `assets/` per project).
 /// Shared between the GUI app and the built-in `--mcp` server with live DistributedNotification sync.
 public final class ProjectStore: @unchecked Sendable {
-    public static let boardDidChangeNotification = Notification.Name("com.infinition.Axolotl.boardDidChange")
-    public static let customStorageDefaultsKey = "com.infinition.Axolotl.customStoragePath"
+    public static let boardDidChangeNotification = Notification.Name("com.infinition.Aguacate.boardDidChange")
+    public static let customStorageDefaultsKey = "com.infinition.Aguacate.customStoragePath"
 
     public let rootDirectory: URL
     private let preferencesURL: URL
@@ -13,18 +13,31 @@ public final class ProjectStore: @unchecked Sendable {
     public static func defaultRootDirectory() -> URL {
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
-        return appSupport.appendingPathComponent("Axolotl", isDirectory: true)
+        let current = appSupport.appendingPathComponent("Aguacate", isDirectory: true)
+        let previous = appSupport.appendingPathComponent("Axolotl", isDirectory: true)
+        if !FileManager.default.fileExists(atPath: current.path),
+           FileManager.default.fileExists(atPath: previous.path) {
+            try? FileManager.default.moveItem(at: previous, to: current)
+        }
+        return current
     }
 
     public static func iCloudDriveDirectory() -> URL {
         let home = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
         return home
             .appendingPathComponent("Library/Mobile Documents/com~apple~CloudDocs", isDirectory: true)
-            .appendingPathComponent("Axolotl", isDirectory: true)
+            .appendingPathComponent("Aguacate", isDirectory: true)
     }
 
     public static func configuredRootDirectory() -> URL {
-        if let saved = UserDefaults.standard.string(forKey: customStorageDefaultsKey), !saved.isEmpty {
+        let defaults = UserDefaults.standard
+        if let saved = defaults.string(forKey: customStorageDefaultsKey), !saved.isEmpty {
+            return URL(fileURLWithPath: saved, isDirectory: true)
+        }
+        let previousDefaults = UserDefaults(suiteName: "com.infinition.Axolotl")
+        if let saved = previousDefaults?.string(forKey: "com.infinition.Axolotl.customStoragePath"), !saved.isEmpty {
+            defaults.set(saved, forKey: customStorageDefaultsKey)
+            previousDefaults?.removeObject(forKey: "com.infinition.Axolotl.customStoragePath")
             return URL(fileURLWithPath: saved, isDirectory: true)
         }
         return defaultRootDirectory()
@@ -77,15 +90,15 @@ public final class ProjectStore: @unchecked Sendable {
 
     // MARK: - Preferences
 
-    public func loadPreferences() -> AxolotlPreferences {
+    public func loadPreferences() -> AguacatePreferences {
         guard let data = try? Data(contentsOf: preferencesURL),
-              let prefs = try? JSONDecoder().decode(AxolotlPreferences.self, from: data) else {
-            return AxolotlPreferences()
+              let prefs = try? JSONDecoder().decode(AguacatePreferences.self, from: data) else {
+            return AguacatePreferences()
         }
         return prefs
     }
 
-    public func savePreferences(_ prefs: AxolotlPreferences) {
+    public func savePreferences(_ prefs: AguacatePreferences) {
         do {
             try FileManager.default.createDirectory(at: rootDirectory, withIntermediateDirectories: true)
             let encoder = JSONEncoder()

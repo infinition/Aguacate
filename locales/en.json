@@ -1,9 +1,9 @@
 {
-  "app.name": "Axolotl",
-  "app.quit": "Quit Axolotl",
-  "app.tooltip": "Axolotl: Infinite Moodboard & Diagram Space",
+  "app.name": "Aguacate",
+  "app.quit": "Quit Aguacate",
+  "app.tooltip": "Aguacate: Infinite Moodboard & Diagram Space",
 
-  "menu.open_space": "Open Axolotl Board",
+  "menu.open_space": "Open Aguacate Board",
 
   "project.title": "Projects",
   "project.default_name": "Main Space",
@@ -89,7 +89,7 @@
   "pureref.lock_window": "Lock window position",
   "pureref.clickthrough": "Transparent to mouse (Cmd+T)",
   "pureref.disable_clickthrough": "Disable Click-Through",
-  "pureref.clickthrough_on": "Click-through enabled (click Axolotl in menu bar or Dock to exit).",
+  "pureref.clickthrough_on": "Click-through enabled (click Aguacate in menu bar or Dock to exit).",
   "pureref.clickthrough_off": "Click-through disabled.",
   "pureref.dynamic_relayout": "Avoid overlap on drop",
   "pureref.dynamic_relayout_on": "Dynamic anti-overlap enabled.",
@@ -167,7 +167,7 @@
 
   "backpack.title": "Asset Backpack",
   "backpack.tooltip": "Asset Backpack: media received from Safari, Finder, or clipboard (Cmd+Shift+B)",
-  "backpack.subtitle": "Share images or links from Safari Services or Open With Axolotl, then drag them onto the board.",
+  "backpack.subtitle": "Share images or links from Safari Services or Open With Aguacate, then drag them onto the board.",
   "backpack.empty": "Backpack is empty.",
   "backpack.paste_in": "Add from clipboard",
   "backpack.import_files": "Add files to backpack",
@@ -179,14 +179,14 @@
 
   "plugins.title": "Plugins",
   "plugins.tooltip": "Lightweight local plugins and integrations",
-  "plugins.subtitle": "Drop folders with a manifest.json into the plugins directory to extend Axolotl with scripts, webhooks, or external app links.",
+  "plugins.subtitle": "Drop folders with a manifest.json into the plugins directory to extend Aguacate with scripts, webhooks, or external app links.",
   "plugins.empty": "No plugins installed yet.",
   "plugins.create_sample": "Create Sample Plugin",
   "plugins.open_folder": "Open Plugins Folder",
   "plugins.sample_created": "Sample plugin created in plugins folder.",
 
   "mcp.title": "Built-in MCP Server",
-  "mcp.subtitle": "Connect an agent or LLM to read grid coordinates, stage backpack assets, run plugins, and build diagrams directly on your Axolotl boards.",
+  "mcp.subtitle": "Connect an agent or LLM to read grid coordinates, stage backpack assets, run plugins, and build diagrams directly on your Aguacate boards.",
   "mcp.copy_button": "Copy MCP Config",
   "mcp.copied": "MCP JSON config copied to clipboard.",
 

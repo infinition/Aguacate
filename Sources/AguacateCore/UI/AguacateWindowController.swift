@@ -48,7 +48,7 @@ private final class CanvasContainerView: NSView {
 /// Mounts each floating HUD pill in its own compact HUDHostingView so 100% of both the
 /// canvas and the HUD buttons receive native clicks with zero hitTest interference.
 @MainActor
-public final class AxolotlWindowController: NSWindowController, NSWindowDelegate {
+public final class AguacateWindowController: NSWindowController, NSWindowDelegate {
     public let boardController: BoardController
     public let canvasView: InfiniteCanvasView
 
@@ -114,7 +114,7 @@ public final class AxolotlWindowController: NSWindowController, NSWindowDelegate
         )
         // setFrame ensures exact screen coordinates (origin + frame size including titlebar) match last close
         win.setFrame(initialRect, display: false)
-        win.title = "Axolotl"
+        win.title = "Aguacate"
         win.titleVisibility = .hidden
         win.titlebarAppearsTransparent = true
         win.titlebarSeparatorStyle = .none
@@ -349,7 +349,7 @@ public final class AxolotlWindowController: NSWindowController, NSWindowDelegate
         } else {
             let solidColor = (boardController.project.backgroundMode == .transparent)
                 ? NSColor.black
-                : AxolotlPalette.nsColor(fromHex: boardController.project.backgroundColorHex)
+                : AguacatePalette.nsColor(fromHex: boardController.project.backgroundColorHex)
             win.backgroundColor = solidColor
         }
 

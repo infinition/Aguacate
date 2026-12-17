@@ -1,9 +1,9 @@
 import AppKit
 
-/// Subtle native macOS menu bar shortcut to jump straight to your Axolotl Space,
+/// Subtle native macOS menu bar shortcut to jump straight to your Aguacate Space,
 /// switch projects, toggle PureRef floating mode, or copy the MCP config.
 @MainActor
-public final class AxolotlMenuBarController: NSObject, NSMenuDelegate {
+public final class AguacateMenuBarController: NSObject, NSMenuDelegate {
     private unowned let controller: BoardController
     private var statusItem: NSStatusItem?
 
@@ -15,7 +15,7 @@ public final class AxolotlMenuBarController: NSObject, NSMenuDelegate {
     public func install() {
         guard statusItem == nil else { return }
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        item.autosaveName = "com.infinition.Axolotl.statusItem"
+        item.autosaveName = "com.infinition.Aguacate.statusItem"
         if let button = item.button {
             let img = makeStatusIcon()
             img?.isTemplate = true
@@ -34,24 +34,24 @@ public final class AxolotlMenuBarController: NSObject, NSMenuDelegate {
             return svg
         }
         let cfg = NSImage.SymbolConfiguration(pointSize: 13.5, weight: .medium)
-        return NSImage(systemSymbolName: "square.on.square.dashed", accessibilityDescription: "Axolotl")?
+        return NSImage(systemSymbolName: "square.on.square.dashed", accessibilityDescription: "Aguacate")?
             .withSymbolConfiguration(cfg)
     }
 
     private func locateMenuBarIcon() -> URL? {
         var candidates: [URL] = []
         if let resURL = Bundle.main.resourceURL {
-            candidates.append(resURL.appendingPathComponent("axolotl-menubar.svg"))
-            candidates.append(resURL.appendingPathComponent("Resources/axolotl-menubar.svg"))
+            candidates.append(resURL.appendingPathComponent("aguacate-menubar.svg"))
+            candidates.append(resURL.appendingPathComponent("Resources/aguacate-menubar.svg"))
         }
         let cwd = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
-        candidates.append(cwd.appendingPathComponent("Resources/axolotl-menubar.svg"))
+        candidates.append(cwd.appendingPathComponent("Resources/aguacate-menubar.svg"))
         let sourceFallback = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .deletingLastPathComponent()
             .deletingLastPathComponent()
             .deletingLastPathComponent()
-            .appendingPathComponent("Resources/axolotl-menubar.svg")
+            .appendingPathComponent("Resources/aguacate-menubar.svg")
         candidates.append(sourceFallback)
         return candidates.first { FileManager.default.fileExists(atPath: $0.path) }
     }

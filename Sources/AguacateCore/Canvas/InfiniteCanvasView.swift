@@ -5,8 +5,8 @@ import Foundation
 import UniformTypeIdentifiers
 import WebKit
 
-private let axolotlItemsPasteboardType = NSPasteboard.PasteboardType("com.infinition.axolotl.items")
-public let axolotlBackpackPasteboardType = NSPasteboard.PasteboardType("com.infinition.axolotl.backpack")
+private let aguacateItemsPasteboardType = NSPasteboard.PasteboardType("com.infinition.aguacate.items")
+public let aguacateBackpackPasteboardType = NSPasteboard.PasteboardType("com.infinition.aguacate.backpack")
 
 /// Borderless transparent inline text editor mounted directly inside shapes and closed QuickShape polygons.
 private final class InShapeTextView: NSTextView {
@@ -189,8 +189,8 @@ public final class InfiniteCanvasView: NSView, NSTextViewDelegate {
             .png,
             .tiff,
             .string,
-            axolotlItemsPasteboardType,
-            axolotlBackpackPasteboardType
+            aguacateItemsPasteboardType,
+            aguacateBackpackPasteboardType
         ])
 
         controller.onCanvasNeedsRedraw = { [weak self] in
@@ -1078,7 +1078,7 @@ public final class InfiniteCanvasView: NSView, NSTextViewDelegate {
         let pb = NSPasteboard.general
         pb.clearContents()
         if let data = try? JSONEncoder().encode(selected) {
-            pb.setData(data, forType: axolotlItemsPasteboardType)
+            pb.setData(data, forType: aguacateItemsPasteboardType)
         }
         if selected.count == 1, let first = selected.first {
             if !first.textContent.isEmpty {
@@ -1094,7 +1094,7 @@ public final class InfiniteCanvasView: NSView, NSTextViewDelegate {
         let anchorView = bounds.contains(lastMouseViewPoint) ? lastMouseViewPoint : CGPoint(x: bounds.midX, y: bounds.midY)
         let worldPt = explicitWorld ?? CanvasMath.viewToWorld(anchorView, viewport: controller.project.viewport)
 
-        if let data = pb.data(forType: axolotlItemsPasteboardType),
+        if let data = pb.data(forType: aguacateItemsPasteboardType),
            let decoded = try? JSONDecoder().decode([BoardItem].self, from: data),
            !decoded.isEmpty {
             controller.pushUndoSnapshot()
@@ -1176,8 +1176,8 @@ public final class InfiniteCanvasView: NSView, NSTextViewDelegate {
         let worldPt = CanvasMath.viewToWorld(dropView, viewport: controller.project.viewport)
         let pb = sender.draggingPasteboard
 
-        // Dragged straight out of Axolotl's Asset Backpack pool onto exact cursor world point
-        if let assetID = pb.string(forType: axolotlBackpackPasteboardType), !assetID.isEmpty {
+        // Dragged straight out of Aguacate's Asset Backpack pool onto exact cursor world point
+        if let assetID = pb.string(forType: aguacateBackpackPasteboardType), !assetID.isEmpty {
             controller.placeBackpackAsset(id: assetID, atWorldPoint: worldPt, removeAfterPlace: true)
             return true
         }
@@ -1753,7 +1753,7 @@ public final class InfiniteCanvasView: NSView, NSTextViewDelegate {
                 colorHex: "#171B26",
                 strokeColorHex: controller.activeColorHex,
                 title: L10n.shared.t("item.code_default_title"),
-                textContent: "func hello() {\n    print(\"Axolotl\")\n}",
+                textContent: "func hello() {\n    print(\"Aguacate\")\n}",
                 codeLanguage: "swift"
             )
             let created = controller.addItem(item)
@@ -2828,7 +2828,7 @@ public final class InfiniteCanvasView: NSView, NSTextViewDelegate {
         )
 
         let fontSize = max(11.0, CGFloat((item.fontSize ?? (item.kind == .plainText ? 16.0 : 13.0)) * vp.zoom))
-        let textCol = AxolotlPalette.nsColor(fromHex: item.textColorHex)
+        let textCol = AguacatePalette.nsColor(fromHex: item.textColorHex)
         let initialText = (item.kind == .plainText) ? (item.textContent.isEmpty ? item.title : item.textContent) : item.title
         let alignment: NSTextAlignment = switch item.titleAlignment {
         case .left: .left
@@ -2865,7 +2865,7 @@ public final class InfiniteCanvasView: NSView, NSTextViewDelegate {
         )
 
         let fontSize = max(11.0, CGFloat(stroke.labelFontSize * vp.zoom))
-        let textCol = AxolotlPalette.nsColor(fromHex: stroke.labelColorHex ?? "#F3F5F9")
+        let textCol = AguacatePalette.nsColor(fromHex: stroke.labelColorHex ?? "#F3F5F9")
         mountInShapeTextView(
             in: editorRect,
             initialText: stroke.label,
@@ -2889,7 +2889,7 @@ public final class InfiniteCanvasView: NSView, NSTextViewDelegate {
         holder.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.18).cgColor
         holder.layer?.cornerRadius = 6
         holder.layer?.borderWidth = 1.0
-        holder.layer?.borderColor = AxolotlPalette.nsColor(fromHex: "#F48FB1", alpha: 0.75).cgColor
+        holder.layer?.borderColor = AguacatePalette.nsColor(fromHex: "#F48FB1", alpha: 0.75).cgColor
 
         let scroll = NSScrollView(frame: holder.bounds)
         scroll.hasVerticalScroller = false
@@ -3824,7 +3824,7 @@ public final class InfiniteCanvasView: NSView, NSTextViewDelegate {
                 let curView = CanvasMath.worldToView(cursorWorld, viewport: vp)
                 let lazyR = CGFloat(controller.preferences.lazyMouseRadius)
                 cg.saveGState()
-                cg.setStrokeColor(AxolotlPalette.nsColor(fromHex: "#F48FB1", alpha: 0.78).cgColor)
+                cg.setStrokeColor(AguacatePalette.nsColor(fromHex: "#F48FB1", alpha: 0.78).cgColor)
                 cg.setLineWidth(1.2)
                 cg.setLineDash(phase: 0, lengths: [4, 3])
                 cg.move(to: nibView)
@@ -3862,7 +3862,7 @@ public final class InfiniteCanvasView: NSView, NSTextViewDelegate {
             drawArrow(geom: geom, conn: temp, viewport: vp, isSelected: false, cg: cg)
         case .creatingBox(_, let startW, let curW):
             let vr = CanvasMath.worldRectToView(normalizedRect(from: startW, to: curW), viewport: vp)
-            let c = AxolotlPalette.nsColor(fromHex: controller.activeColorHex)
+            let c = AguacatePalette.nsColor(fromHex: controller.activeColorHex)
             c.withAlphaComponent(0.14).setFill()
             NSBezierPath(roundedRect: vr, xRadius: 8, yRadius: 8).fill()
             c.withAlphaComponent(0.85).setStroke()
@@ -3895,7 +3895,7 @@ public final class InfiniteCanvasView: NSView, NSTextViewDelegate {
                   case .none = dragMode, bounds.contains(lastMouseViewPoint) {
             let r = CGFloat(controller.preferences.lazyMouseRadius)
             let ringRect = CGRect(x: lastMouseViewPoint.x - r, y: lastMouseViewPoint.y - r, width: r * 2, height: r * 2)
-            AxolotlPalette.nsColor(fromHex: "#F48FB1", alpha: 0.45).setStroke()
+            AguacatePalette.nsColor(fromHex: "#F48FB1", alpha: 0.45).setStroke()
             let p = NSBezierPath(ovalIn: ringRect)
             p.lineWidth = 1.1
             p.stroke()
@@ -4001,7 +4001,7 @@ public final class InfiniteCanvasView: NSView, NSTextViewDelegate {
             let r = CGRect(x: pt.x - 5.5, y: pt.y - 5.5, width: 11, height: 11)
             NSColor.white.setFill()
             NSBezierPath(ovalIn: r).fill()
-            AxolotlPalette.nsColor(fromHex: "#F48FB1").setStroke()
+            AguacatePalette.nsColor(fromHex: "#F48FB1").setStroke()
             let p = NSBezierPath(ovalIn: r)
             p.lineWidth = 1.8
             p.stroke()
@@ -4019,7 +4019,7 @@ public final class InfiniteCanvasView: NSView, NSTextViewDelegate {
         let bannerRect = CGRect(x: (bounds.width - sz.width - 28) / 2.0, y: 54, width: sz.width + 28, height: sz.height + 14)
         NSColor(calibratedRed: 0.10, green: 0.12, blue: 0.18, alpha: 0.92).setFill()
         NSBezierPath(roundedRect: bannerRect, xRadius: bannerRect.height / 2, yRadius: bannerRect.height / 2).fill()
-        AxolotlPalette.nsColor(fromHex: "#F48FB1", alpha: 0.9).setStroke()
+        AguacatePalette.nsColor(fromHex: "#F48FB1", alpha: 0.9).setStroke()
         let bPath = NSBezierPath(roundedRect: bannerRect, xRadius: bannerRect.height / 2, yRadius: bannerRect.height / 2)
         bPath.lineWidth = 1.2
         bPath.stroke()
@@ -4045,7 +4045,7 @@ public final class InfiniteCanvasView: NSView, NSTextViewDelegate {
         }
 
         let effectiveAlpha: CGFloat = controller.isFullScreenSpace ? 1.0 : (controller.isClickThrough ? alpha : max(alpha, 0.055))
-        let bgColor = AxolotlPalette.nsColor(fromHex: project.backgroundColorHex, alpha: effectiveAlpha)
+        let bgColor = AguacatePalette.nsColor(fromHex: project.backgroundColorHex, alpha: effectiveAlpha)
         bgColor.setFill()
         NSBezierPath(rect: rect).fill()
 
@@ -4106,7 +4106,7 @@ public final class InfiniteCanvasView: NSView, NSTextViewDelegate {
     /// and media scale cleanly as one unified vector surface at any zoom level.
     private func drawItem(_ item: BoardItem, viewport: CanvasViewport, cg: CGContext) {
         let isSelected = controller.selectedItemIDs.contains(item.id)
-        let accent = AxolotlPalette.nsColor(fromHex: item.strokeColorHex)
+        let accent = AguacatePalette.nsColor(fromHex: item.strokeColorHex)
         let zoom = CGFloat(viewport.zoom)
         let centerView = CanvasMath.worldToView(CGPoint(x: item.frame.midX, y: item.frame.midY), viewport: viewport)
         let lr = CGRect(x: -item.width / 2.0, y: -item.height / 2.0, width: item.width, height: item.height)
@@ -4144,7 +4144,7 @@ public final class InfiniteCanvasView: NSView, NSTextViewDelegate {
             if !item.title.isEmpty && editingItemID != item.id {
                 let titleSize = CGFloat(item.fontSize ?? 13.0)
                 let para = paragraphStyle(for: item.titleAlignment)
-                let titleColor = AxolotlPalette.nsColor(fromHex: item.textColorHex)
+                let titleColor = AguacatePalette.nsColor(fromHex: item.textColorHex)
                 let attrs: [NSAttributedString.Key: Any] = [
                     .font: NSFont.systemFont(ofSize: titleSize, weight: .semibold),
                     .foregroundColor: titleColor.withAlphaComponent(0.95),
@@ -4180,7 +4180,7 @@ public final class InfiniteCanvasView: NSView, NSTextViewDelegate {
                 let titleSize = CGFloat(item.fontSize ?? 13.0)
                 let attrs: [NSAttributedString.Key: Any] = [
                     .font: NSFont.systemFont(ofSize: titleSize, weight: .semibold),
-                    .foregroundColor: AxolotlPalette.nsColor(fromHex: item.textColorHex),
+                    .foregroundColor: AguacatePalette.nsColor(fromHex: item.textColorHex),
                     .paragraphStyle: para
                 ]
                 let padX: CGFloat = (item.shapeKind == .diamond) ? lr.width * 0.18 : 12.0
@@ -4245,7 +4245,7 @@ public final class InfiniteCanvasView: NSView, NSTextViewDelegate {
                 dashed.stroke()
             }
             if editingItemID != item.id {
-                let textCol = AxolotlPalette.nsColor(fromHex: item.textColorHex)
+                let textCol = AguacatePalette.nsColor(fromHex: item.textColorHex)
                 let content = item.textContent.isEmpty ? item.title : item.textContent
                 let ptSize = CGFloat(item.fontSize ?? 16.0)
                 let attrs: [NSAttributedString.Key: Any] = [
@@ -4319,7 +4319,7 @@ public final class InfiniteCanvasView: NSView, NSTextViewDelegate {
         let pad: CGFloat = 10
         let bodyFontSize = CGFloat(item.fontSize ?? 11.5)
         let para = paragraphStyle(for: item.titleAlignment)
-        let baseTextCol = AxolotlPalette.nsColor(fromHex: item.textColorHex)
+        let baseTextCol = AguacatePalette.nsColor(fromHex: item.textColorHex)
         var y = lr.minY + pad
 
         if !item.title.isEmpty {
@@ -4454,7 +4454,7 @@ public final class InfiniteCanvasView: NSView, NSTextViewDelegate {
 
     private func drawMagneticAnchors(for item: BoardItem, activeSnap: SnapCandidate?, viewport: CanvasViewport, cg: CGContext) {
         let anchors = BoardLayoutEngine.edgeAnchors(for: item)
-        let accent = AxolotlPalette.nsColor(fromHex: "#F48FB1")
+        let accent = AguacatePalette.nsColor(fromHex: "#F48FB1")
         for entry in anchors {
             let vPt = CanvasMath.worldToView(entry.point, viewport: viewport)
             let isHot = (activeSnap?.itemID == item.id && activeSnap?.anchor == entry.anchor)
@@ -4471,7 +4471,7 @@ public final class InfiniteCanvasView: NSView, NSTextViewDelegate {
 
     private func drawMagneticStrokeAnchors(for stroke: InkStroke, activeSnap: SnapCandidate?, viewport: CanvasViewport, cg: CGContext) {
         let anchors = strokeAnchors(for: stroke)
-        let accent = AxolotlPalette.nsColor(fromHex: "#F48FB1")
+        let accent = AguacatePalette.nsColor(fromHex: "#F48FB1")
         for entry in anchors {
             let vPt = CanvasMath.worldToView(entry.point, viewport: viewport)
             let isHot: Bool = {
@@ -4494,7 +4494,7 @@ public final class InfiniteCanvasView: NSView, NSTextViewDelegate {
     private func drawStrokeSelectionHandles(for stroke: InkStroke, cg: CGContext) {
         guard let box = strokeTightBounds(stroke) else { return }
         let vp = controller.project.viewport
-        let accent = AxolotlPalette.nsColor(fromHex: stroke.colorHex)
+        let accent = AguacatePalette.nsColor(fromHex: stroke.colorHex)
         let handles = strokeHandleViewPositions(for: stroke)
 
         // Subtle dashed bounding frame for non-polygon strokes (circles/ellipses/freehand)
@@ -4568,7 +4568,7 @@ public final class InfiniteCanvasView: NSView, NSTextViewDelegate {
 
     private func drawArrow(geom: ConnectionGeometry, conn: BoardConnection, viewport: CanvasViewport, isSelected: Bool, cg: CGContext) {
         let zoom = CGFloat(viewport.zoom)
-        let color = AxolotlPalette.nsColor(fromHex: conn.colorHex)
+        let color = AguacatePalette.nsColor(fromHex: conn.colorHex)
         // Always render in the arrow's true color even when selected so live Hue picking is immediately visible
         let strokeCol = color
         let width = max(1.2, CGFloat(conn.lineWidth) * zoom)
@@ -4681,7 +4681,7 @@ public final class InfiniteCanvasView: NSView, NSTextViewDelegate {
                 vc2: vc2,
                 elbowView: elbowView
             )
-            let labelCol = AxolotlPalette.nsColor(fromHex: conn.labelColorHex ?? conn.colorHex)
+            let labelCol = AguacatePalette.nsColor(fromHex: conn.labelColorHex ?? conn.colorHex)
             drawArrowLabel(
                 conn.label,
                 at: mid,
@@ -4814,7 +4814,7 @@ public final class InfiniteCanvasView: NSView, NSTextViewDelegate {
 
     private func drawInkStroke(_ stroke: InkStroke, viewport: CanvasViewport, isSelected: Bool, cg: CGContext) {
         guard stroke.points.count >= 2 else { return }
-        let baseColor = AxolotlPalette.nsColor(fromHex: stroke.colorHex)
+        let baseColor = AguacatePalette.nsColor(fromHex: stroke.colorHex)
         let zoom = CGFloat(viewport.zoom)
         let alpha = CGFloat(stroke.strokeOpacity)
 
@@ -4824,7 +4824,7 @@ public final class InfiniteCanvasView: NSView, NSTextViewDelegate {
 
         // Optional closed-shape fill color
         if let fillHex = stroke.fillColorHex, stroke.fillOpacity > 0.005, stroke.points.count >= 3 {
-            let fillCol = AxolotlPalette.nsColor(fromHex: fillHex, alpha: CGFloat(stroke.fillOpacity))
+            let fillCol = AguacatePalette.nsColor(fromHex: fillHex, alpha: CGFloat(stroke.fillOpacity))
             cg.setFillColor(fillCol.cgColor)
             let v0 = CanvasMath.worldToView(CGPoint(x: stroke.points[0].x, y: stroke.points[0].y), viewport: viewport)
             cg.move(to: v0)
@@ -4969,7 +4969,7 @@ public final class InfiniteCanvasView: NSView, NSTextViewDelegate {
         if !stroke.label.isEmpty && editingStrokeID != stroke.id, let box = BoardLayoutEngine.strokeBounds(stroke) {
             let vr = CanvasMath.worldRectToView(box, viewport: viewport)
             let fontSize = max(9.0, CGFloat(stroke.labelFontSize) * zoom)
-            let textCol = AxolotlPalette.nsColor(fromHex: stroke.labelColorHex ?? "#F3F5F9")
+            let textCol = AguacatePalette.nsColor(fromHex: stroke.labelColorHex ?? "#F3F5F9")
             let para = NSMutableParagraphStyle()
             para.alignment = .center
             let attrs: [NSAttributedString.Key: Any] = [
@@ -4991,7 +4991,7 @@ public final class InfiniteCanvasView: NSView, NSTextViewDelegate {
 
     private func drawSelectionHandles(for item: BoardItem, cg: CGContext) {
         guard !item.isLocked else { return }
-        let accent = AxolotlPalette.nsColor(fromHex: item.strokeColorHex)
+        let accent = AguacatePalette.nsColor(fromHex: item.strokeColorHex)
         let handles = handleViewPositions(for: item)
         let byKind = Dictionary(uniqueKeysWithValues: handles.map { ($0.0, $0.1) })
 
@@ -5059,7 +5059,7 @@ public final class InfiniteCanvasView: NSView, NSTextViewDelegate {
         )
         NSColor(calibratedRed: 0.10, green: 0.12, blue: 0.18, alpha: 0.92).setFill()
         NSBezierPath(roundedRect: rect, xRadius: rect.height / 2, yRadius: rect.height / 2).fill()
-        AxolotlPalette.nsColor(fromHex: "#F48FB1", alpha: 0.85).setStroke()
+        AguacatePalette.nsColor(fromHex: "#F48FB1", alpha: 0.85).setStroke()
         let border = NSBezierPath(roundedRect: rect, xRadius: rect.height / 2, yRadius: rect.height / 2)
         border.lineWidth = 1.2
         border.stroke()
@@ -5101,7 +5101,7 @@ public final class InfiniteCanvasView: NSView, NSTextViewDelegate {
 
     private func drawShapeFillAndBackgroundImage(item: BoardItem, path: NSBezierPath, rect lr: CGRect, zoom: CGFloat) {
         if item.fillOpacity > 0.005 {
-            AxolotlPalette.nsColor(fromHex: item.colorHex, alpha: CGFloat(item.fillOpacity)).setFill()
+            AguacatePalette.nsColor(fromHex: item.colorHex, alpha: CGFloat(item.fillOpacity)).setFill()
             path.fill()
         }
         if let bgFilename = item.backgroundImageFilename {

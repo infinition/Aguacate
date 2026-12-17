@@ -10,7 +10,7 @@ public final class BoardController: ObservableObject {
 
     @Published public var project: BoardProject
     @Published public private(set) var projects: [ProjectSummary] = []
-    @Published public var preferences: AxolotlPreferences
+    @Published public var preferences: AguacatePreferences
     @Published public var activeTool: CanvasTool = .select
     @Published public var activeShapeKind: ShapeKind = .roundedRect
     @Published public var activeBrushKind: InkBrushKind = .monoline
@@ -46,7 +46,7 @@ public final class BoardController: ObservableObject {
     @Published public var dismissPopoversToken: Int = 0
     @Published public var isClickThrough: Bool = false
     @Published public var isNavigatingCanvas: Bool = false
-    @Published public private(set) var plugins: [LoadedAxolotlPlugin] = []
+    @Published public private(set) var plugins: [LoadedAguacatePlugin] = []
     @Published public private(set) var backpackAssets: [BackpackAsset] = []
     @Published public private(set) var storageLocationLabel: String = "Local"
     @Published public var statusMessage: String?
@@ -89,7 +89,7 @@ public final class BoardController: ObservableObject {
         self.backpackStore = backpackStore
         self.isDemoMode = isDemoMode
 
-        let prefs = isDemoMode ? AxolotlPreferences() : store.loadPreferences()
+        let prefs = isDemoMode ? AguacatePreferences() : store.loadPreferences()
         self.preferences = prefs
         if !isDemoMode {
             L10n.shared.setLanguage(prefs.language)
@@ -1284,7 +1284,7 @@ public final class BoardController: ObservableObject {
         let sampler = NSColorSampler()
         sampler.show { [weak self] picked in
             guard let self, let picked else { return }
-            let hex = AxolotlPalette.hexString(from: picked)
+            let hex = AguacatePalette.hexString(from: picked)
             Task { @MainActor in
                 self.activeColorHex = hex
                 let pb = NSPasteboard.general
@@ -2224,13 +2224,13 @@ public final class BoardController: ObservableObject {
         }
     }
 
-    /// Handles incoming macOS `axolotl://inbox?url=...&title=...` deep links or local files shared via "Open With".
+    /// Handles incoming macOS `aguacate://inbox?url=...&title=...` deep links or local files shared via "Open With".
     public func handleIncomingURLs(_ urls: [URL]) {
         var fileURLs: [URL] = []
         for url in urls {
             if url.isFileURL {
                 fileURLs.append(url)
-            } else if url.scheme?.lowercased() == "axolotl" {
+            } else if url.scheme?.lowercased() == "aguacate" {
                 let comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
                 let title = comps?.queryItems?.first(where: { $0.name == "title" })?.value
                 if let targetURL = comps?.queryItems?.first(where: { $0.name == "url" })?.value {
@@ -2350,11 +2350,11 @@ public final class BoardController: ObservableObject {
     // MARK: - MCP Config Helper & Live Sync
 
     public func mcpConfigSnippet() -> String {
-        let binPath = Bundle.main.executablePath ?? "/Applications/Axolotl.app/Contents/MacOS/Axolotl"
+        let binPath = Bundle.main.executablePath ?? "/Applications/Aguacate.app/Contents/MacOS/Aguacate"
         return """
         {
           "mcpServers": {
-            "axolotl": {
+            "aguacate": {
               "command": "\(binPath)",
               "args": ["--mcp"]
             }
@@ -2453,7 +2453,7 @@ public final class BoardController: ObservableObject {
 
         board.items = [
             BoardItem(id: frameID, kind: .frame, x: 40, y: 40, width: 520, height: 340, zIndex: -2, colorHex: "#5B8DEF", strokeColorHex: "#5B8DEF", title: "Core Engine"),
-            BoardItem(id: noteID, kind: .markdown, x: 70, y: 95, width: 220, height: 150, zIndex: 1, colorHex: "#1C212E", strokeColorHex: "#F48FB1", title: "Design Notes", textContent: "# Axolotl Space\n- 120 Hz infinite pan & zoom\n- Hover GIF / Video / Live Photo\n- Transparent PureRef mode\n- Built-in MCP server"),
+            BoardItem(id: noteID, kind: .markdown, x: 70, y: 95, width: 220, height: 150, zIndex: 1, colorHex: "#1C212E", strokeColorHex: "#F48FB1", title: "Design Notes", textContent: "# Aguacate Space\n- 120 Hz infinite pan & zoom\n- Hover GIF / Video / Live Photo\n- Transparent PureRef mode\n- Built-in MCP server"),
             BoardItem(id: shapeA, kind: .shape, x: 330, y: 110, width: 195, height: 68, zIndex: 2, colorHex: "#242B3D", strokeColorHex: "#48DBFB", title: "Infinite Canvas", shapeKind: .roundedRect),
             BoardItem(id: shapeB, kind: .shape, x: 330, y: 230, width: 195, height: 68, zIndex: 3, colorHex: "#242B3D", strokeColorHex: "#1DD1A1", title: "Hover Media LOD", shapeKind: .pill),
             BoardItem(id: codeID, kind: .code, x: 615, y: 65, width: 325, height: 185, zIndex: 4, colorHex: "#171B26", strokeColorHex: "#A29BFE", title: "MCP Tool Call", textContent: "await mcp.call(\"add_item\", {\n  project: \"Product Architecture\",\n  kind: \"markdown\",\n  x: 620, y: 280,\n  title: \"Sprint Checklist\"\n})", codeLanguage: "typescript"),

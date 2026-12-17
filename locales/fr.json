@@ -1,9 +1,9 @@
 {
-  "app.name": "Axolotl",
-  "app.quit": "Quitter Axolotl",
-  "app.tooltip": "Axolotl : Espace Moodboard et Diagrammes Infini",
+  "app.name": "Aguacate",
+  "app.quit": "Quitter Aguacate",
+  "app.tooltip": "Aguacate : Espace Moodboard et Diagrammes Infini",
 
-  "menu.open_space": "Ouvrir l'espace Axolotl",
+  "menu.open_space": "Ouvrir l'espace Aguacate",
 
   "project.title": "Projets",
   "project.default_name": "Espace principal",
@@ -89,7 +89,7 @@
   "pureref.lock_window": "Verrouiller la fenêtre",
   "pureref.clickthrough": "Transparent à la souris (Cmd+T)",
   "pureref.disable_clickthrough": "Désactiver le Click-Through",
-  "pureref.clickthrough_on": "Click-through activé (cliquez sur Axolotl dans la barre de menu ou le Dock pour sortir).",
+  "pureref.clickthrough_on": "Click-through activé (cliquez sur Aguacate dans la barre de menu ou le Dock pour sortir).",
   "pureref.clickthrough_off": "Click-through désactivé.",
   "pureref.dynamic_relayout": "Éviter les chevauchements au dépôt",
   "pureref.dynamic_relayout_on": "Réorganisation dynamique anti-chevauchement activée.",
@@ -167,7 +167,7 @@
 
   "backpack.title": "Sac à dos d'assets",
   "backpack.tooltip": "Sac à dos : médias partagés depuis Safari, Finder ou presse-papiers (Cmd+Shift+B)",
-  "backpack.subtitle": "Partagez des images ou liens via Services Safari ou Ouvrir avec Axolotl, puis glissez-les sur le tableau.",
+  "backpack.subtitle": "Partagez des images ou liens via Services Safari ou Ouvrir avec Aguacate, puis glissez-les sur le tableau.",
   "backpack.empty": "Le sac à dos est vide.",
   "backpack.paste_in": "Ajouter depuis le presse-papiers",
   "backpack.import_files": "Ajouter des fichiers au sac",
@@ -179,7 +179,7 @@
 
   "plugins.title": "Plugins",
   "plugins.tooltip": "Plugins locaux légers et intégrations",
-  "plugins.subtitle": "Déposez un dossier avec un manifest.json dans le dossier plugins pour étendre Axolotl via scripts, webhooks ou liens vers d'autres apps.",
+  "plugins.subtitle": "Déposez un dossier avec un manifest.json dans le dossier plugins pour étendre Aguacate via scripts, webhooks ou liens vers d'autres apps.",
   "plugins.empty": "Aucun plugin installé.",
   "plugins.create_sample": "Créer un plugin exemple",
   "plugins.open_folder": "Ouvrir le dossier plugins",

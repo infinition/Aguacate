@@ -1,16 +1,16 @@
 <div align="center">
 
-<img src=".github/axolotl.png" alt="Axolotl" width="160">
+<img src=".github/aguacate.png" alt="Aguacate" width="160">
 
-# Axolotl
+# Aguacate
 
 **Native macOS infinite moodboard, diagram canvas, and PureRef-style visual space with hover GIF/video/Live Photo playback, live WebView embeds, stylus pressure drawing, per-project transparent backgrounds, and a built-in MCP server for AI agents.**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 ![macOS 14+](https://img.shields.io/badge/macOS-14%2B-000000?logo=apple)
 ![Swift 6](https://img.shields.io/badge/Swift-6-F05138?logo=swift&logoColor=white)
-[![CI](https://github.com/infinition/axolotl/actions/workflows/ci.yml/badge.svg)](https://github.com/infinition/axolotl/actions/workflows/ci.yml)
-[![Release](https://github.com/infinition/axolotl/releases/latest)](https://github.com/infinition/axolotl/releases)
+[![CI](https://github.com/infinition/Aguacate/actions/workflows/ci.yml/badge.svg)](https://github.com/infinition/Aguacate/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/infinition/Aguacate?label=Release)](https://github.com/infinition/Aguacate/releases)
 
 [English](#english) | [Français](#francais)
 
@@ -22,19 +22,19 @@
 
 ## English
 
-Axolotl gives you an infinite zoomable macOS workspace that acts either as a dedicated **Full-Screen Space** (swipe three fingers left/right like a native virtual desktop) or as a **borderless floating PureRef-style overlay** with adjustable background opacity down to 0%.
+Aguacate gives you an infinite zoomable macOS workspace that acts either as a dedicated **Full-Screen Space** (swipe three fingers left/right like a native virtual desktop) or as a **borderless floating PureRef-style overlay** with adjustable background opacity down to 0%.
 
 Built natively in Swift 6, AppKit, and CoreGraphics, it stays quiet when idle, plays GIFs, videos, and Live Photos smoothly on hover, renders Markdown, code blocks, arrows, shapes, frames, pressure-sensitive ink, and live web embeds, and includes a zero-dependency **MCP server** so LLM agents can read and draw directly on your boards.
 
 <div align="center">
-<img src="docs/screenshots/axolotl_board.png" alt="Axolotl infinite moodboard and diagram canvas" width="760">
+<img src="docs/screenshots/aguacate_board.png" alt="Aguacate infinite moodboard and diagram canvas" width="760">
 </div>
 
 <p align="center"><i>Infinite zoomable canvas with frames, Markdown notes, syntax-tinted code blocks, connected diagram arrows, pressure ink, web links, and a discreet floating tool dock.</i></p>
 
 ### Features
 
-- **Native Full-Screen Space & PureRef Floating Mode**: toggle full-screen (`Ctrl+Cmd+F`) to turn Axolotl into a swipeable virtual desktop, or enable **Float** (`Normal`, `Always on Top`, `Always on Bottom`), master window opacity (`Opt+Cmd+/-`), click-through (`Cmd+T`), window lock, and persistent window position, size, and full-screen state across launches.
+- **Native Full-Screen Space & PureRef Floating Mode**: toggle full-screen (`Ctrl+Cmd+F`) to turn Aguacate into a swipeable virtual desktop, or enable **Float** (`Normal`, `Always on Top`, `Always on Bottom`), master window opacity (`Opt+Cmd+/-`), click-through (`Cmd+T`), window lock, and persistent window position, size, and full-screen state across launches.
 - **Per-project workspaces & configurable storage**: create, rename, switch, and delete projects stored locally, in iCloud Drive, or in any custom synced folder (e.g. Google Drive), each with its own solid color, custom wallpaper image, or transparent backdrop, opacity slider (`0%` to `100%`), and adaptive grid (`Dots`, `Lines`, or `None`).
 - **Fluid 120 Hz infinite canvas & Blender/PureRef transforms**:
   - Trackpad two-finger pan, cursor-anchored pinch-to-zoom, middle-click / `Space + drag`, Procreate-style 2-finger Undo and 3-finger Redo taps, Reading/Zen mode (`Tab`), HUD auto-fade during navigation, and `Cmd+K` Command Palette.
@@ -43,7 +43,7 @@ Built natively in Swift 6, AppKit, and CoreGraphics, it stays quiet when idle, p
 - **Rich media, non-destructive Crop & Asset Backpack**:
   - Supports `PNG`, `JPG`, `HEIC`, `WebP`, `BMP`, `ICO`, `TIFF`, `SVG`, `GIF`, `MP4`, `MOV`, and automatically pairs `HEIC`/`JPG` + sibling `.MOV` files as **Live Photos**, playing strictly on hover (`0%` idle CPU).
   - Non-destructive interactive **Crop** (`K`) with 8 handles and rule-of-thirds overlay, horizontal/vertical flip (`Shift+H` / `Shift+V`), per-item or full-canvas grayscale (`Opt+Cmd+G`), native eyedropper (`I`), and slideshow focus (`Left`/`Right`).
-  - **Asset Backpack** (`Cmd+Shift+B`): receive shared images, files, or URLs from Safari/Finder via macOS Services or `axolotl://` URLs into a staging pool ready to drag onto the canvas.
+  - **Asset Backpack** (`Cmd+Shift+B`): receive shared images, files, or URLs from Safari/Finder via macOS Services or `aguacate://` URLs into a staging pool ready to drag onto the canvas.
 - **Web Links & One-Click Iframe Embeds**: paste any URL as a lightweight card and toggle it into a live interactive `WKWebView` with zoom-locked `pageZoom`, then switch back to a static card anytime to release WebKit memory.
 - **Artistic Drawing, QuickShape, Polygons & Diagrams**:
   - 5 pressure-sensitive artistic brushes (`Monoline`, `Pencil`, `Marker`, `Ink`, `Airbrush`) with opacity, **Lazy Mouse** stabilizer, stroke-splitting **Eraser** (`E`), and **Paint Bucket** (`B`) fill tool.
@@ -55,18 +55,18 @@ Built natively in Swift 6, AppKit, and CoreGraphics, it stays quiet when idle, p
 - **Unified Layers, Groups & Local Plugins**:
   - Unified Z-order across photos, cards, shapes, drawn polygons, and arrows via the animated Depth Slider, `Cmd+[`/`Cmd+]`, right-click Order menu, and Layers panel (`Cmd+Shift+L`), plus dynamic grouping (`Cmd+G`) and frame click-through.
   - Lightweight Excalidraw-style local plugin manifest system (`plugins/*/manifest.json`) accessible from the top-right Plugins menu, right-click menu, and Command Palette.
-- **Built-in MCP Server (`--mcp`)**: zero-dependency JSON-RPC 2.0 server over `stdio` with spreadsheet-style grid coordinates (`A1`, `C4`), live sync to the open Axolotl window, and one-click config copy from the top-right **MCP** button.
+- **Built-in MCP Server (`--mcp`)**: zero-dependency JSON-RPC 2.0 server over `stdio` with spreadsheet-style grid coordinates (`A1`, `C4`), live sync to the open Aguacate window, and one-click config copy from the top-right **MCP** button.
 - **Bilingual EN / FR**: complete externalized localization (`locales/en.json`, `locales/fr.json`) with unit-tested parity.
 
 ### MCP Integration
 
-Run Axolotl in headless MCP mode from any MCP client (Claude Desktop, Antigravity, Cursor, etc.):
+Run Aguacate in headless MCP mode from any MCP client (Claude Desktop, Antigravity, Cursor, etc.):
 
 ```json
 {
   "mcpServers": {
-    "axolotl": {
-      "command": "/Applications/Axolotl.app/Contents/MacOS/Axolotl",
+    "aguacate": {
+      "command": "/Applications/Aguacate.app/Contents/MacOS/Aguacate",
       "args": ["--mcp"]
     }
   }
@@ -75,24 +75,24 @@ Run Axolotl in headless MCP mode from any MCP client (Claude Desktop, Antigravit
 
 ### Installation (macOS 14+)
 
-1. Download the latest `Axolotl-x.y.z-macos-arm64.dmg` (or `.zip`) from the [Releases](https://github.com/infinition/axolotl/releases) page.
-2. Drag `Axolotl.app` into `/Applications`.
+1. Download the latest `Aguacate-x.y.z-macos-arm64.dmg` (or `.zip`) from the [Releases](https://github.com/infinition/Aguacate/releases) page.
+2. Drag `Aguacate.app` into `/Applications`.
 3. Because open-source release builds are ad-hoc signed without a paid Apple Developer certificate, clear the macOS quarantine attribute once in Terminal:
    ```bash
-   xattr -cr /Applications/Axolotl.app
+   xattr -cr /Applications/Aguacate.app
    ```
-4. Launch `Axolotl.app`.
+4. Launch `Aguacate.app`.
 
 ### Build from source
 
 Requires macOS 14+ and Xcode Command Line Tools (`swift` 6+).
 
 ```bash
-git clone https://github.com/infinition/axolotl.git
-cd axolotl
+git clone https://github.com/infinition/Aguacate.git
+cd Aguacate
 swift test
 ./scripts/build_app.sh --install
-open /Applications/Axolotl.app
+open /Applications/Aguacate.app
 ```
 
 To package a distributable `.dmg`, `.zip`, and SHA-256 checksums:
@@ -103,17 +103,17 @@ To package a distributable `.dmg`, `.zip`, and SHA-256 checksums:
 
 ### Architecture
 
-- `Sources/AxolotlCore/Models`: board projects, items, connections, pressure ink strokes, `CanvasMath`, and `AxolotlPalette`.
-- `Sources/AxolotlCore/Storage`: `ProjectStore` (per-project `board.json` + `assets/` with `DistributedNotificationCenter` live reload).
-- `Sources/AxolotlCore/Media`: `MediaClassifier` (format detection + Live Photo pairing) and `MediaLoader` (ImageIO LOD thumbnails + LRU cache + GIF/video helpers).
-- `Sources/AxolotlCore/Canvas`: `BoardController` (state, undo/redo, clipboard, MCP sync) and `InfiniteCanvasView` (AppKit 120 Hz canvas, hover `AVPlayerLayer`, `WKWebView` pool, pressure pen).
-- `Sources/AxolotlCore/UI`: `AxolotlWindowController` (Space fullscreen + transparent PureRef mode), `BoardHUDView`, and `AxolotlMenuBarController`.
-- `Sources/AxolotlCore/MCP`: standalone JSON-RPC 2.0 stdio `AxolotlMCPServer`.
-- `Sources/AxolotlCore/Localization` & `locales/`: externalized `en.json` and `fr.json` tables.
+- `Sources/AguacateCore/Models`: board projects, items, connections, pressure ink strokes, `CanvasMath`, and `AguacatePalette`.
+- `Sources/AguacateCore/Storage`: `ProjectStore` (per-project `board.json` + `assets/` with `DistributedNotificationCenter` live reload).
+- `Sources/AguacateCore/Media`: `MediaClassifier` (format detection + Live Photo pairing) and `MediaLoader` (ImageIO LOD thumbnails + LRU cache + GIF/video helpers).
+- `Sources/AguacateCore/Canvas`: `BoardController` (state, undo/redo, clipboard, MCP sync) and `InfiniteCanvasView` (AppKit 120 Hz canvas, hover `AVPlayerLayer`, `WKWebView` pool, pressure pen).
+- `Sources/AguacateCore/UI`: `AguacateWindowController` (Space fullscreen + transparent PureRef mode), `BoardHUDView`, and `AguacateMenuBarController`.
+- `Sources/AguacateCore/MCP`: standalone JSON-RPC 2.0 stdio `AguacateMCPServer`.
+- `Sources/AguacateCore/Localization` & `locales/`: externalized `en.json` and `fr.json` tables.
 
 ### Legal Notice
 
-Axolotl is an independent open-source project licensed under the [MIT License](LICENSE). It is not affiliated with, endorsed by, or sponsored by Apple Inc. macOS is a trademark of Apple Inc.
+Aguacate is an independent open-source project licensed under the [MIT License](LICENSE). It is not affiliated with, endorsed by, or sponsored by Apple Inc. macOS is a trademark of Apple Inc.
 
 ---
 
@@ -121,7 +121,7 @@ Axolotl is an independent open-source project licensed under the [MIT License](L
 
 ## Français
 
-Axolotl offre un espace visuel infini et zoomable sur macOS utilisable au choix comme un **bureau virtuel plein écran natif (Space)** accessible par swipe 3 doigts, ou comme une **fenêtre flottante transparente façon PureRef** avec opacité réglable jusqu'à 0 %.
+Aguacate offre un espace visuel infini et zoomable sur macOS utilisable au choix comme un **bureau virtuel plein écran natif (Space)** accessible par swipe 3 doigts, ou comme une **fenêtre flottante transparente façon PureRef** avec opacité réglable jusqu'à 0 %.
 
 Écrit nativement en Swift 6, AppKit et CoreGraphics, il reste sobre au repos, joue les GIF, vidéos et Live Photos au survol, prend en charge Markdown, blocs de code, flèches, formes, cadres, dessin au stylet avec pression, embeds web interactifs, et intègre directement un **serveur MCP** pour que vos agents et LLM puissent lire et dessiner en direct sur vos tableaux.
 
@@ -136,7 +136,7 @@ Axolotl offre un espace visuel infini et zoomable sur macOS utilisable au choix 
 - **Médias, rognage non destructif et Sac à dos d'assets** :
   - Prise en charge `PNG`, `JPG`, `HEIC`, `WebP`, `BMP`, `ICO`, `TIFF`, `SVG`, `GIF`, `MP4`, `MOV` et appairage automatique en **Live Photos** avec lecture au survol uniquement (`0 %` CPU au repos).
   - **Rognage interactif non destructif** (`K`) avec 8 poignées et règle des tiers, miroir H/V (`Maj+H` / `Maj+V`), niveaux de gris par élément ou sur tout le tableau (`Opt+Cmd+G`), pipette native (`I`) et diaporama (`Flèche Gauche`/`Droite`).
-  - **Sac à dos d'assets** (`Cmd+Maj+B`) : recevez des images, fichiers ou liens depuis Safari/Finder via les Services macOS ou `axolotl://` dans une réserve prête à glisser sur le tableau.
+  - **Sac à dos d'assets** (`Cmd+Maj+B`) : recevez des images, fichiers ou liens depuis Safari/Finder via les Services macOS ou `aguacate://` dans une réserve prête à glisser sur le tableau.
 - **Liens Web et Iframe en un clic** : collez une URL en carte légère et basculez-la en `WKWebView` interactive synchronisée au zoom (`pageZoom`), puis revenez en carte statique pour libérer la RAM WebKit.
 - **Dessin artistique, QuickShape, Polygones et Diagrammes** :
   - 5 brosses sensibles à la pression (`Monoline`, `Crayon`, `Feutre`, `Encre`, `Aérographe`) avec opacité, stabilisateur **Lazy Mouse**, **Gomme** (`E`) avec découpe de tracés et **Pot de peinture** (`B`).
@@ -153,24 +153,24 @@ Axolotl offre un espace visuel infini et zoomable sur macOS utilisable au choix 
 
 ### Installation (macOS 14+)
 
-1. Téléchargez `Axolotl-x.y.z-macos-arm64.dmg` (ou `.zip`) depuis la page [Releases](https://github.com/infinition/axolotl/releases).
-2. Glissez `Axolotl.app` dans `/Applications`.
+1. Téléchargez `Aguacate-x.y.z-macos-arm64.dmg` (ou `.zip`) depuis la page [Releases](https://github.com/infinition/Aguacate/releases).
+2. Glissez `Aguacate.app` dans `/Applications`.
 3. L'application open source étant signée en ad-hoc sans certificat Apple Developer payant, retirez l'attribut de quarantaine macOS une seule fois dans le Terminal :
    ```bash
-   xattr -cr /Applications/Axolotl.app
+   xattr -cr /Applications/Aguacate.app
    ```
-4. Lancez `Axolotl.app`.
+4. Lancez `Aguacate.app`.
 
 ### Compiler depuis les sources
 
 ```bash
-git clone https://github.com/infinition/axolotl.git
-cd axolotl
+git clone https://github.com/infinition/Aguacate.git
+cd Aguacate
 swift test
 ./scripts/build_app.sh --install
-open /Applications/Axolotl.app
+open /Applications/Aguacate.app
 ```
 
 ### Mention légale
 
-Axolotl est un projet open source indépendant sous [licence MIT](LICENSE). Il n'est ni affilié, ni approuvé, ni sponsorisé par Apple Inc. macOS est une marque déposée d'Apple Inc.
+Aguacate est un projet open source indépendant sous [licence MIT](LICENSE). Il n'est ni affilié, ni approuvé, ni sponsorisé par Apple Inc. macOS est une marque déposée d'Apple Inc.

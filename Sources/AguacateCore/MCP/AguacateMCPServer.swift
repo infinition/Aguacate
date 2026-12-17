@@ -1,8 +1,8 @@
 import Foundation
 
 /// Built-in zero-dependency Model Context Protocol (MCP) server speaking JSON-RPC 2.0 over stdio.
-/// Allows AI agents and LLMs to inspect, populate, connect, and organize Axolotl boards live.
-public final class AxolotlMCPServer: @unchecked Sendable {
+/// Allows AI agents and LLMs to inspect, populate, connect, and organize Aguacate boards live.
+public final class AguacateMCPServer: @unchecked Sendable {
     private let store: ProjectStore
     private let pluginManager: PluginManager
     private let backpackStore: BackpackStore
@@ -49,7 +49,7 @@ public final class AxolotlMCPServer: @unchecked Sendable {
             reply = successResponse(id: id!, result: [
                 "protocolVersion": "2024-11-05",
                 "capabilities": ["tools": [:]],
-                "serverInfo": ["name": "axolotl", "version": "1.0.0"]
+                "serverInfo": ["name": "aguacate", "version": "1.0.0"]
             ])
 
         case "ping":
@@ -422,12 +422,12 @@ public final class AxolotlMCPServer: @unchecked Sendable {
         [
             [
                 "name": "list_projects",
-                "description": "List all Axolotl infinite canvas projects.",
+                "description": "List all Aguacate infinite canvas projects.",
                 "inputSchema": ["type": "object", "properties": [:]]
             ],
             [
                 "name": "create_project",
-                "description": "Create a new Axolotl board project with optional background color, opacity, and grid.",
+                "description": "Create a new Aguacate board project with optional background color, opacity, and grid.",
                 "inputSchema": [
                     "type": "object",
                     "properties": [
@@ -441,7 +441,7 @@ public final class AxolotlMCPServer: @unchecked Sendable {
             ],
             [
                 "name": "get_board",
-                "description": "Read all items and diagram connections on an Axolotl project board.",
+                "description": "Read all items and diagram connections on an Aguacate project board.",
                 "inputSchema": [
                     "type": "object",
                     "properties": [
@@ -452,7 +452,7 @@ public final class AxolotlMCPServer: @unchecked Sendable {
             ],
             [
                 "name": "add_item",
-                "description": "Add a markdown note, code block, web link (or iframe embed), shape, frame, or local media file to an Axolotl board.",
+                "description": "Add a markdown note, code block, web link (or iframe embed), shape, frame, or local media file to an Aguacate board.",
                 "inputSchema": [
                     "type": "object",
                     "properties": [
@@ -507,7 +507,7 @@ public final class AxolotlMCPServer: @unchecked Sendable {
             ],
             [
                 "name": "delete_item",
-                "description": "Delete an item and any arrows connected to it from an Axolotl board.",
+                "description": "Delete an item and any arrows connected to it from an Aguacate board.",
                 "inputSchema": [
                     "type": "object",
                     "properties": [
@@ -519,7 +519,7 @@ public final class AxolotlMCPServer: @unchecked Sendable {
             ],
             [
                 "name": "connect_items",
-                "description": "Draw a diagram arrow connecting two items on an Axolotl board.",
+                "description": "Draw a diagram arrow connecting two items on an Aguacate board.",
                 "inputSchema": [
                     "type": "object",
                     "properties": [
@@ -535,7 +535,7 @@ public final class AxolotlMCPServer: @unchecked Sendable {
             ],
             [
                 "name": "clear_board",
-                "description": "Remove all items, connections, and strokes from an Axolotl board.",
+                "description": "Remove all items, connections, and strokes from an Aguacate board.",
                 "inputSchema": [
                     "type": "object",
                     "properties": ["projectID": ["type": "string"]]
@@ -543,7 +543,7 @@ public final class AxolotlMCPServer: @unchecked Sendable {
             ],
             [
                 "name": "arrange_items",
-                "description": "Arrange items on an Axolotl board using PureRef-style layouts (packOptimal, grid, horizontal, vertical, byName, byOrder).",
+                "description": "Arrange items on an Aguacate board using PureRef-style layouts (packOptimal, grid, horizontal, vertical, byName, byOrder).",
                 "inputSchema": [
                     "type": "object",
                     "properties": [
@@ -556,12 +556,12 @@ public final class AxolotlMCPServer: @unchecked Sendable {
             ],
             [
                 "name": "list_plugins",
-                "description": "List installed Axolotl plugins and their executable commands.",
+                "description": "List installed Aguacate plugins and their executable commands.",
                 "inputSchema": ["type": "object", "properties": [:]]
             ],
             [
                 "name": "run_plugin",
-                "description": "Execute a command from an installed Axolotl plugin on a board.",
+                "description": "Execute a command from an installed Aguacate plugin on a board.",
                 "inputSchema": [
                     "type": "object",
                     "properties": [
@@ -575,12 +575,12 @@ public final class AxolotlMCPServer: @unchecked Sendable {
             ],
             [
                 "name": "list_backpack",
-                "description": "List staged media, links, and notes currently stored in the Axolotl Asset Backpack.",
+                "description": "List staged media, links, and notes currently stored in the Aguacate Asset Backpack.",
                 "inputSchema": ["type": "object", "properties": [:]]
             ],
             [
                 "name": "add_to_backpack",
-                "description": "Stage a local image/video file, web URL, or note into the Axolotl Asset Backpack pool for later placement.",
+                "description": "Stage a local image/video file, web URL, or note into the Aguacate Asset Backpack pool for later placement.",
                 "inputSchema": [
                     "type": "object",
                     "properties": [

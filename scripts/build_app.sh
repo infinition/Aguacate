@@ -2,9 +2,9 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
-APP_NAME="Axolotl"
-BUNDLE_ID="com.infinition.Axolotl"
-VERSION="${VERSION:-1.1.2}"
+APP_NAME="Aguacate"
+BUNDLE_ID="com.infinition.Aguacate"
+VERSION="${VERSION:-1.1.3}"
 DIST_DIR="$ROOT_DIR/dist"
 DIST_APP="$DIST_DIR/${APP_NAME}.app"
 INSTALL_APP="/Applications/${APP_NAME}.app"
@@ -20,12 +20,10 @@ if [ ! -x "$BIN_PATH" ]; then
     exit 1
 fi
 
-echo "Generating Axolotl app icon..."
+echo "Generating Aguacate app icon..."
 mkdir -p "$ROOT_DIR/.github" "$DIST_DIR"
-ICON_PNG="$ROOT_DIR/.github/axolotl.png"
-if [ ! -f "$ICON_PNG" ] || [ "${REGENERATE_ICON:-0}" = "1" ]; then
-    swift "$ROOT_DIR/scripts/generate_icon.swift" "$ICON_PNG"
-fi
+ICON_PNG="$ROOT_DIR/.github/aguacate.png"
+swift "$ROOT_DIR/scripts/generate_icon.swift" "$ICON_PNG"
 
 ICONSET_DIR="$DIST_DIR/AppIcon.iconset"
 rm -rf "$ICONSET_DIR"
@@ -56,7 +54,7 @@ cat > "$DIST_APP/Contents/Info.plist" <<EOF
     <key>CFBundleDevelopmentRegion</key>
     <string>en</string>
     <key>CFBundleDisplayName</key>
-    <string>Axolotl</string>
+    <string>Aguacate</string>
     <key>CFBundleExecutable</key>
     <string>${APP_NAME}</string>
     <key>CFBundleIconFile</key>
@@ -83,10 +81,10 @@ cat > "$DIST_APP/Contents/Info.plist" <<EOF
     <array>
         <dict>
             <key>CFBundleURLName</key>
-            <string>com.infinition.Axolotl.inbox</string>
+            <string>com.infinition.Aguacate.inbox</string>
             <key>CFBundleURLSchemes</key>
             <array>
-                <string>axolotl</string>
+                <string>aguacate</string>
             </array>
         </dict>
     </array>
@@ -113,12 +111,12 @@ cat > "$DIST_APP/Contents/Info.plist" <<EOF
             <key>NSMenuItem</key>
             <dict>
                 <key>default</key>
-                <string>Send to Axolotl Backpack</string>
+                <string>Send to Aguacate Backpack</string>
             </dict>
             <key>NSMessage</key>
-            <string>sendToAxolotlBackpack</string>
+            <string>sendToAguacateBackpack</string>
             <key>NSPortName</key>
-            <string>Axolotl</string>
+            <string>Aguacate</string>
             <key>NSSendTypes</key>
             <array>
                 <string>public.file-url</string>
@@ -150,7 +148,7 @@ for arg in "$@"; do
         mkdir -p "$DMG_STAGE"
         cp -R "$DIST_APP" "$DMG_STAGE/"
         ln -s /Applications "$DMG_STAGE/Applications"
-        hdiutil create -volname "Axolotl" -srcfolder "$DMG_STAGE" -ov -format UDZO "$DMG_OUT" >/dev/null
+        hdiutil create -volname "Aguacate" -srcfolder "$DMG_STAGE" -ov -format UDZO "$DMG_OUT" >/dev/null
         rm -rf "$DMG_STAGE"
         ditto -c -k --sequesterRsrc --keepParent "$DIST_APP" "$ZIP_OUT"
         shasum -a 256 "$DMG_OUT" "$ZIP_OUT" > "$DIST_DIR/checksums-sha256.txt"

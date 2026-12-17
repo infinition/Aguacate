@@ -1,6 +1,6 @@
 ---
 name: Bug report
-about: Report an unexpected issue in Axolotl
+about: Report an unexpected issue in Aguacate
 title: "[Bug] "
 labels: bug
 ---
@@ -8,7 +8,7 @@ labels: bug
 ## Environment
 - macOS version:
 - Mac chip:
-- Axolotl version:
+- Aguacate version:
 
 ## Steps to reproduce
 1.

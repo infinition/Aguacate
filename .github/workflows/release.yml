@@ -52,20 +52,20 @@ jobs:
         run: |
           TAG="${{ steps.version.outputs.tag }}"
           VER="${{ steps.version.outputs.clean }}"
-          DMG="dist/Axolotl-${VER}-macos-arm64.dmg"
-          ZIP="dist/Axolotl-${VER}-macos-arm64.zip"
+          DMG="dist/Aguacate-${VER}-macos-arm64.dmg"
+          ZIP="dist/Aguacate-${VER}-macos-arm64.zip"
           SUM="dist/checksums-sha256.txt"
 
           NOTES=$(cat <<'EOF'
-          ## Axolotl for macOS (Apple Silicon)
+          ## Aguacate for macOS (Apple Silicon)
 
           ### Installation
-          1. Download `Axolotl-VERSION-macos-arm64.dmg` (or `.zip`) and move `Axolotl.app` into `/Applications`.
+          1. Download `Aguacate-VERSION-macos-arm64.dmg` (or `.zip`) and move `Aguacate.app` into `/Applications`.
           2. Because this open-source build is ad-hoc signed, clear the macOS quarantine attribute once:
              ```bash
-             xattr -cr /Applications/Axolotl.app
+             xattr -cr /Applications/Aguacate.app
              ```
-          3. Launch `Axolotl.app`.
+          3. Launch `Aguacate.app`.
           EOF
           )
           NOTES="${NOTES//VERSION/${VER}}"
@@ -74,6 +74,6 @@ jobs:
             gh release upload "$TAG" "$DMG" "$ZIP" "$SUM" --clobber
           else
             gh release create "$TAG" "$DMG" "$ZIP" "$SUM" \
-              --title "Axolotl ${TAG}" \
+              --title "Aguacate ${TAG}" \
               --notes "$NOTES"
           fi

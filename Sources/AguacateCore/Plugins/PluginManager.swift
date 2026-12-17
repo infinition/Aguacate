@@ -5,33 +5,33 @@ import AppKit
 import UIKit
 #endif
 
-public enum AxolotlPluginCommandKind: String, Codable, Sendable {
+public enum AguacatePluginCommandKind: String, Codable, Sendable {
     case shell
     case url
     case webhook
 }
 
-public enum AxolotlPluginTrigger: String, Codable, Sendable {
+public enum AguacatePluginTrigger: String, Codable, Sendable {
     case contextMenu
     case toolbar
     case mcp
 }
 
-public struct AxolotlPluginCommand: Codable, Identifiable, Equatable, Sendable {
+public struct AguacatePluginCommand: Codable, Identifiable, Equatable, Sendable {
     public let id: String
     public let title: String
-    public let kind: AxolotlPluginCommandKind
+    public let kind: AguacatePluginCommandKind
     public let executable: String?
     public let urlTemplate: String?
-    public let triggers: [AxolotlPluginTrigger]
+    public let triggers: [AguacatePluginTrigger]
 
     public init(
         id: String,
         title: String,
-        kind: AxolotlPluginCommandKind,
+        kind: AguacatePluginCommandKind,
         executable: String? = nil,
         urlTemplate: String? = nil,
-        triggers: [AxolotlPluginTrigger] = [.contextMenu, .toolbar, .mcp]
+        triggers: [AguacatePluginTrigger] = [.contextMenu, .toolbar, .mcp]
     ) {
         self.id = id
         self.title = title
@@ -42,13 +42,13 @@ public struct AxolotlPluginCommand: Codable, Identifiable, Equatable, Sendable {
     }
 }
 
-public struct AxolotlPluginManifest: Codable, Identifiable, Equatable, Sendable {
+public struct AguacatePluginManifest: Codable, Identifiable, Equatable, Sendable {
     public let id: String
     public let name: String
     public let version: String
     public let description: String
     public let author: String?
-    public let commands: [AxolotlPluginCommand]
+    public let commands: [AguacatePluginCommand]
 
     public init(
         id: String,
@@ -56,7 +56,7 @@ public struct AxolotlPluginManifest: Codable, Identifiable, Equatable, Sendable 
         version: String = "1.0.0",
         description: String = "",
         author: String? = nil,
-        commands: [AxolotlPluginCommand] = []
+        commands: [AguacatePluginCommand] = []
     ) {
         self.id = id
         self.name = name
@@ -67,9 +67,9 @@ public struct AxolotlPluginManifest: Codable, Identifiable, Equatable, Sendable 
     }
 }
 
-public struct LoadedAxolotlPlugin: Identifiable, Equatable, Sendable {
+public struct LoadedAguacatePlugin: Identifiable, Equatable, Sendable {
     public var id: String { manifest.id }
-    public let manifest: AxolotlPluginManifest
+    public let manifest: AguacatePluginManifest
     public let directoryURL: URL
 }
 
@@ -107,7 +107,7 @@ public struct PluginExecutionResult: Sendable {
 }
 
 /// Lightweight Excalidraw-inspired plugin manager loading declarative `manifest.json` plugins
-/// from `~/Library/Application Support/Axolotl/plugins/` with zero background polling.
+/// from `~/Library/Application Support/Aguacate/plugins/` with zero background polling.
 public final class PluginManager: @unchecked Sendable {
     public let pluginsDirectory: URL
 
@@ -118,13 +118,13 @@ public final class PluginManager: @unchecked Sendable {
         } else {
             let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
                 ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support")
-            base = appSupport.appendingPathComponent("Axolotl", isDirectory: true)
+            base = appSupport.appendingPathComponent("Aguacate", isDirectory: true)
         }
         self.pluginsDirectory = base.appendingPathComponent("plugins", isDirectory: true)
         try? FileManager.default.createDirectory(at: pluginsDirectory, withIntermediateDirectories: true)
     }
 
-    public func discoverPlugins() -> [LoadedAxolotlPlugin] {
+    public func discoverPlugins() -> [LoadedAguacatePlugin] {
         guard let entries = try? FileManager.default.contentsOfDirectory(
             at: pluginsDirectory,
             includingPropertiesForKeys: [.isDirectoryKey],
@@ -134,14 +134,14 @@ public final class PluginManager: @unchecked Sendable {
         }
 
         let decoder = JSONDecoder()
-        var loaded: [LoadedAxolotlPlugin] = []
+        var loaded: [LoadedAguacatePlugin] = []
         for dir in entries {
             let manifestURL = dir.appendingPathComponent("manifest.json")
             guard let data = try? Data(contentsOf: manifestURL),
-                  let manifest = try? decoder.decode(AxolotlPluginManifest.self, from: data) else {
+                  let manifest = try? decoder.decode(AguacatePluginManifest.self, from: data) else {
                 continue
             }
-            loaded.append(LoadedAxolotlPlugin(manifest: manifest, directoryURL: dir))
+            loaded.append(LoadedAguacatePlugin(manifest: manifest, directoryURL: dir))
         }
         return loaded.sorted { $0.manifest.name.localizedCaseInsensitiveCompare($1.manifest.name) == .orderedAscending }
     }
@@ -153,14 +153,14 @@ public final class PluginManager: @unchecked Sendable {
         let dir = pluginsDirectory.appendingPathComponent("board-summary", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
 
-        let manifest = AxolotlPluginManifest(
+        let manifest = AguacatePluginManifest(
             id: "board-summary",
             name: "Board Summary Note",
             version: "1.0.0",
             description: "Adds a Markdown summary card of the current board and grid occupancy.",
-            author: "Axolotl",
+            author: "Aguacate",
             commands: [
-                AxolotlPluginCommand(
+                AguacatePluginCommand(
                     id: "insert_summary",
                     title: "Insert Board Summary Card",
                     kind: .shell,
@@ -209,8 +209,8 @@ public final class PluginManager: @unchecked Sendable {
     }
 
     public func execute(
-        plugin: LoadedAxolotlPlugin,
-        command: AxolotlPluginCommand,
+        plugin: LoadedAguacatePlugin,
+        command: AguacatePluginCommand,
         project: BoardProject,
         selectedItemIDs: Set<String>
     ) -> PluginExecutionResult {

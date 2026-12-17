@@ -100,9 +100,9 @@ public enum CanvasMath {
     }
 }
 
-public enum AxolotlPalette {
+public enum AguacatePalette {
     public static let swatches: [String] = [
-        "#F48FB1", // Axolotl coral pink
+        "#F48FB1", // Aguacate coral pink
         "#FF7A90", // Warm rose
         "#FF9F43", // Amber
         "#FECA57", // Soft gold

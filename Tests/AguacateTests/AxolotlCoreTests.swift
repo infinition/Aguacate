@@ -1,7 +1,7 @@
 import XCTest
-@testable import AxolotlCore
+@testable import AguacateCore
 
-final class AxolotlCoreTests: XCTestCase {
+final class AguacateCoreTests: XCTestCase {
     func testCanvasMathWorldViewRoundTripAndAnchoredZoom() {
         let vp = CanvasViewport(offsetX: 120, offsetY: -45, zoom: 1.5)
         let world = CGPoint(x: 240, y: 180)
@@ -51,15 +51,15 @@ final class AxolotlCoreTests: XCTestCase {
 
     func testMCPServerEndToEndProjectItemsAndConnections() throws {
         let tmpRoot = FileManager.default.temporaryDirectory
-            .appendingPathComponent("axolotl-mcp-tests-\(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent("aguacate-mcp-tests-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: tmpRoot) }
 
         let store = ProjectStore(rootDirectory: tmpRoot)
-        let server = AxolotlMCPServer(store: store)
+        let server = AguacateMCPServer(store: store)
 
         // 1. Initialize handshake
         let initResp = try XCTUnwrap(server.handleRawJSON(#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#))
-        XCTAssertTrue(initResp.contains("axolotl"))
+        XCTAssertTrue(initResp.contains("aguacate"))
 
         // 2. Tools list
         let toolsResp = try XCTUnwrap(server.handleRawJSON(#"{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}"#))
@@ -150,7 +150,7 @@ final class AxolotlCoreTests: XCTestCase {
     @MainActor
     func testSelectAllIncludesConnectionsAndStrokesPlusGroupingAndZOrder() {
         let tmpRoot = FileManager.default.temporaryDirectory
-            .appendingPathComponent("axolotl-ctrl-tests-\(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent("aguacate-ctrl-tests-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: tmpRoot) }
 
         let store = ProjectStore(rootDirectory: tmpRoot)
@@ -189,7 +189,7 @@ final class AxolotlCoreTests: XCTestCase {
 
     func testPluginManagerStarterDiscoveryAndExecution() throws {
         let tmpRoot = FileManager.default.temporaryDirectory
-            .appendingPathComponent("axolotl-plugin-tests-\(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent("aguacate-plugin-tests-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: tmpRoot) }
 
         let pm = PluginManager(baseDirectory: tmpRoot)
@@ -243,7 +243,7 @@ final class AxolotlCoreTests: XCTestCase {
 
     func testBackpackStoreAndCropResetRoundTrip() throws {
         let tmpRoot = FileManager.default.temporaryDirectory
-            .appendingPathComponent("axolotl-backpack-tests-\(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent("aguacate-backpack-tests-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: tmpRoot) }
 
         let bp = BackpackStore(baseDirectory: tmpRoot)
@@ -269,9 +269,9 @@ final class AxolotlCoreTests: XCTestCase {
     @MainActor
     func testArrowEdgeSnappingCustomizationZRankAndStorageMigration() {
         let tmpA = FileManager.default.temporaryDirectory
-            .appendingPathComponent("axolotl-store-a-\(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent("aguacate-store-a-\(UUID().uuidString)", isDirectory: true)
         let tmpB = FileManager.default.temporaryDirectory
-            .appendingPathComponent("axolotl-store-b-\(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent("aguacate-store-b-\(UUID().uuidString)", isDirectory: true)
         defer {
             try? FileManager.default.removeItem(at: tmpA)
             try? FileManager.default.removeItem(at: tmpB)
@@ -409,13 +409,13 @@ final class AxolotlCoreTests: XCTestCase {
     @MainActor
     func testWindowHUDHitTestingNeverBlocksCanvas() throws {
         _ = NSApplication.shared
-        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("AxolotlHitTest-\(UUID().uuidString)")
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("AguacateHitTest-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
         let store = ProjectStore(rootDirectory: tempDir)
         let bc = BoardController(store: store)
-        let wc = AxolotlWindowController(boardController: bc)
+        let wc = AguacateWindowController(boardController: bc)
         guard let win = wc.window, let content = win.contentView else {
             XCTFail("Missing window/contentView")
             return
@@ -468,7 +468,7 @@ final class AxolotlCoreTests: XCTestCase {
     @MainActor
     func testWindowGeometryPersistenceAndOffscreenFallback() throws {
         _ = NSApplication.shared
-        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("AxolotlWindowState-\(UUID().uuidString)")
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("AguacateWindowState-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
@@ -498,7 +498,7 @@ final class AxolotlCoreTests: XCTestCase {
 
         // Window controller initializes with persisted non-fullscreen frame
         let bc = BoardController(store: store)
-        let wc = AxolotlWindowController(boardController: bc)
+        let wc = AguacateWindowController(boardController: bc)
         let restored = try XCTUnwrap(wc.window?.frame)
         XCTAssertEqual(restored.width, 980, accuracy: 2.0)
         XCTAssertEqual(restored.height, 640, accuracy: 2.0)
@@ -506,7 +506,7 @@ final class AxolotlCoreTests: XCTestCase {
 
     @MainActor
     func testSketchStyleIntensityAndLabelOnStrokesAndShapes() throws {
-        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("AxolotlSketchLabel-\(UUID().uuidString)")
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("AguacateSketchLabel-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
@@ -536,7 +536,7 @@ final class AxolotlCoreTests: XCTestCase {
 
     @MainActor
     func testUnifiedLayerOrderingAndStrokeVertexArrowSnapping() throws {
-        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("AxolotlUnifiedZ-\(UUID().uuidString)")
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("AguacateUnifiedZ-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }
 

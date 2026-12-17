@@ -35,7 +35,7 @@ public struct BackpackAsset: Codable, Identifiable, Equatable, Sendable {
 }
 
 /// Persistent cross-project Asset Backpack ("pool" / staging inbox) that receives shared media
-/// from Safari, macOS Services, Finder "Open With", URL schemes (`axolotl://inbox?...`), or MCP,
+/// from Safari, macOS Services, Finder "Open With", URL schemes (`aguacate://inbox?...`), or MCP,
 /// keeping items ready to drag or drop onto any board without cluttering the canvas immediately.
 public final class BackpackStore: @unchecked Sendable {
     public let inboxDirectory: URL
@@ -48,7 +48,7 @@ public final class BackpackStore: @unchecked Sendable {
         } else {
             let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
                 ?? URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
-            base = appSupport.appendingPathComponent("Axolotl", isDirectory: true)
+            base = appSupport.appendingPathComponent("Aguacate", isDirectory: true)
         }
         self.inboxDirectory = base.appendingPathComponent("inbox", isDirectory: true)
         self.manifestURL = inboxDirectory.appendingPathComponent("inbox.json")

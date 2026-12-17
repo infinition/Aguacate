@@ -838,7 +838,7 @@ public struct WindowGeometryState: Codable, Equatable, Sendable {
     }
 }
 
-public struct AxolotlPreferences: Codable, Equatable, Sendable {
+public struct AguacatePreferences: Codable, Equatable, Sendable {
     public var activeProjectID: String?
     public var language: AppLanguage
     public var launchAtLogin: Bool

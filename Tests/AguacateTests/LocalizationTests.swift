@@ -1,5 +1,5 @@
 import XCTest
-@testable import AxolotlCore
+@testable import AguacateCore
 
 @MainActor
 final class LocalizationTests: XCTestCase {
